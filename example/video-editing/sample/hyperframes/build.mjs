@@ -6,7 +6,7 @@ import {join} from 'node:path';
 
 const shorts=JSON.parse(readFileSync('shorts.json','utf8'));
 const captions=JSON.parse(readFileSync('captions.json','utf8'));
-const escape=text=>text.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
+const escape=text=>text.replace(/[&<>"]/g,character=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[character]);
 const seconds=value=>Number(value.toFixed(3));
 mkdirSync('out',{recursive:true});
 for(const short of shorts){
@@ -14,8 +14,8 @@ for(const short of shorts){
   const project=join('hyperframes','build',short.id);
   mkdirSync(join(project,'assets'),{recursive:true});
   copyFileSync('source.mp4',join(project,'assets','source.mp4'));
-  const lines=captions.filter(c=>c.start>=short.start&&c.start<short.end).map((c,i)=>
-    `    <div id="cap${i}" class="clip cap" data-start="${seconds(c.start-short.start)}" data-duration="${seconds(Math.min(c.end,short.end)-c.start)}" data-track-index="3">${escape(c.text)}</div>`);
+  const lines=captions.filter(caption=>caption.start>=short.start&&caption.start<short.end).map((caption,captionIndex)=>
+    `    <div id="cap${captionIndex}" class="clip cap" data-start="${seconds(caption.start-short.start)}" data-duration="${seconds(Math.min(caption.end,short.end)-caption.start)}" data-track-index="3">${escape(caption.text)}</div>`);
   writeFileSync(join(project,'hyperframes.json'),JSON.stringify({paths:{assets:'assets'}},null,2)+'\n');
   writeFileSync(join(project,'index.html'),`<!doctype html>
 <html lang="en" data-resolution="portrait">

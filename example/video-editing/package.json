@@ -7,9 +7,10 @@
     "node": ">=22.16"
   },
   "scripts": {
-    "build": "tsc && node scripts/copy-assets.mjs",
-    "check": "tsc --noEmit && tsx --test test/*.test.ts",
-    "demo": "tsx src/demo.ts",
+    "quickstart": "npm run test:demo",
+    "build": "tsc -p tsconfig.build.json && node scripts/copy-assets.mjs",
+    "check": "tsc --noEmit && tsx --test \"src/**/*.test.ts\" \"test/*.test.ts\"",
+    "demo": "tsx src/video-editing-demo.ts",
     "test:demo": "tsx --test test/demo.test.ts test/launcher.test.ts",
     "test:package": "node scripts/standalone.mjs"
   },

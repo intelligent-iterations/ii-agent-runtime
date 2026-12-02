@@ -11,14 +11,23 @@ async function readOutput(response) {
   if (text.length > 16_777_216) throw Error('Model stream too large');
   const done = [];
   for (const block of text.split(/\r?\n\r?\n/)) {
-    const data = block.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()).join('\n');
-    if (!data || data === '[DONE]') continue;
-    const event = JSON.parse(data);
+    const event = streamEvent(block);
+    if (event === undefined) continue;
     if (event.type === 'response.output_item.done') done.push(event.item);
-    if (event.type === 'response.completed') return event.response?.output?.length ? event.response.output : done;
+    if (event.type === 'response.completed') return completedOutput(event, done);
     if (['response.failed', 'response.incomplete', 'error'].includes(event.type)) throw Error(`Model response ${event.type}`);
   }
   return done;
+}
+
+function streamEvent(block) {
+  const eventData = block.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()).join('\n');
+  if (!eventData || eventData === '[DONE]') return;
+  return JSON.parse(eventData);
+}
+
+function completedOutput(event, observed) {
+  return event.response?.output?.length ? event.response.output : observed;
 }
 
 const listed = await fetch(`${endpoint}/tools`, { headers });
@@ -26,7 +35,7 @@ if (!listed.ok) throw Error(`Tool discovery failed (HTTP ${listed.status})`);
 const tools = (await listed.json()).map(tool => ({ type: 'function', name: tool.name, description: tool.description,
   parameters: tool.inputSchema, strict: false }));
 const input = [{ role: 'user', content: task }];
-let result = { status: 'incomplete', text: '', steps };
+let agentResult = { status: 'incomplete', text: '', steps };
 for (let turn = 0; turn < maxTurns; turn++) {
   const response = await fetch(`${endpoint}/v1/responses`, { method: 'POST', headers,
     body: JSON.stringify({ model, instructions, input, tools, parallel_tool_calls: false, stream: true, store: false }) });
@@ -36,7 +45,7 @@ for (let turn = 0; turn < maxTurns; turn++) {
   if (!calls.length) {
     const text = output.filter(item => item.type === 'message').flatMap(item => item.content ?? [])
       .filter(part => part.type === 'output_text').map(part => part.text).join('');
-    result = { status: 'completed', text, steps };
+    agentResult = { status: 'completed', text, steps };
     break;
   }
   for (const call of calls) {
@@ -55,4 +64,4 @@ for (let turn = 0; turn < maxTurns; turn++) {
       output: answer.ok ? body.slice(0, 50_000) : JSON.stringify({ error: `Denied or failed (HTTP ${answer.status})` }) });
   }
 }
-process.stdout.write(JSON.stringify(result) + '\n');
+process.stdout.write(JSON.stringify(agentResult) + '\n');

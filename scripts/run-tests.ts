@@ -7,7 +7,7 @@ const collect = (directory: string): string[] => readdirSync(directory, { withFi
   const path = join(directory, entry.name);
   return entry.isDirectory() ? collect(path) : entry.isFile() && entry.name.endsWith('.test.ts') ? [path] : [];
 });
-const tests = collect(join(root, 'test')).sort();
+const tests = ['src', 'test'].flatMap(directory => collect(join(root, directory))).sort();
 if (!tests.length) throw Error('No runtime tests found');
 const result = spawnSync(process.execPath, ['--import', 'tsx', '--test', ...tests], { cwd: root, stdio: 'inherit' });
 if (result.error) throw result.error;

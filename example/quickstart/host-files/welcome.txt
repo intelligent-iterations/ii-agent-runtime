@@ -1,0 +1,2 @@
+Hello from the host.
+The grant covers this file, so the agent can read it.

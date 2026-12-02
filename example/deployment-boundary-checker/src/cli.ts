@@ -1,9 +1,11 @@
 import { basename, isAbsolute } from 'node:path';
 import { parseArgs } from 'node:util';
 import type { WorkflowIdentityAssessor } from '@intelligent-iterations/ii-agent-runtime/tools';
-import { checkBoundary, checkGcpTokenFile, checkoutOf, gcpServiceAccounts, githubWorkflows, loadAgent, localWorkflows, requireWorkflowFiles,
-  singleScope, type BoundaryResult } from './check.js';
-import { renderComparison, renderResult } from './render.js';
+import { loadAgent, singleScope } from './grants/agent-grants.js';
+import { checkGcpTokenFile, gcpServiceAccounts } from './evidence/service-account-evidence.js';
+import { checkoutOf, githubWorkflows, localWorkflows } from './evidence/repository-workflow-evidence.js';
+import { checkBoundary, requireWorkflowFiles, type BoundaryResult } from './preflight/deployment-boundary-preflight.js';
+import { renderComparison, renderResult } from './preflight/boundary-report.js';
 
 const usage = `Usage: deployment-boundary-checker --grants <file> [--compare <file>] (--workflows <dir> | --github)
                                     [--gcp-token-file <path>] [--report] [--json]
@@ -36,58 +38,101 @@ class UsageError extends Error {}
 class SettingError extends Error {}
 const label = (file: string) => basename(file).replace(/\.[cm]?[jt]s$/, '');
 
+interface CheckCommand {
+  files: string[];
+  workflowSource: { kind: 'local'; directory: string } | { kind: 'github'; token: string };
+  tokenFile: string | undefined;
+  report: boolean;
+  json: boolean;
+}
+interface BoundaryRun { label: string; result: BoundaryResult }
+interface CommandEvidence {
+  identity: Record<string, WorkflowIdentityAssessor>;
+  warnings: Set<string>;
+  notes: Set<string>;
+}
+
 async function main(argv: string[]): Promise<number> {
+  const command = parseCommand(argv);
+  if (!command) {
+    process.stdout.write(usage + '\n');
+    return 0;
+  }
+  const evidence = configureEvidence(command.tokenFile);
+  const runs: BoundaryRun[] = [];
+  for (const file of command.files) runs.push(await inspectAgent(file, command.workflowSource, evidence));
+  printRuns(runs, command, evidence);
+  const answer = runs.at(-1)!.result.answer;
+  return answer === 'yes' ? 1 : answer === 'unknown' ? 2 : 0;
+}
+
+function parseCommand(argv: string[]): CheckCommand | undefined {
   const { values } = parseArgs({ args: argv, strict: true, allowPositionals: false, options: {
     grants: { type: 'string' }, compare: { type: 'string' }, workflows: { type: 'string' }, github: { type: 'boolean' },
     'gcp-token-file': { type: 'string' }, report: { type: 'boolean' }, json: { type: 'boolean' },
     help: { type: 'boolean' } } });
-  if (values.help) { process.stdout.write(usage + '\n'); return 0; }
+  if (values.help) return;
   if (!values.grants) throw new UsageError('--grants is required');
   if (!values.workflows === !values.github) throw new UsageError('Choose exactly one of --workflows or --github');
   const tokenFile = values['gcp-token-file'];
   if (tokenFile !== undefined && !isAbsolute(tokenFile)) throw new UsageError('--gcp-token-file must be an absolute path');
+  const workflowSource: CheckCommand['workflowSource'] = values.workflows
+    ? { kind: 'local', directory: values.workflows }
+    : { kind: 'github', token: githubToken() };
+  return { files: values.compare ? [values.grants, values.compare] : [values.grants], workflowSource, tokenFile,
+    report: values.report === true, json: values.json === true };
+}
+
+function githubToken(): string {
   const token = process.env.GITHUB_TOKEN;
-  if (values.github && !token) throw new SettingError(process.env.npm_lifecycle_event === 'demo'
-    ? 'GITHUB_TOKEN is not set: the demo reads the repository\'s workflows from GitHub with your token. Run: GITHUB_TOKEN=$(gh auth token) npm run demo'
+  if (token) return token;
+  throw new SettingError(process.env.npm_lifecycle_event === 'demo'
+    ? "GITHUB_TOKEN is not set: the demo reads the repository's workflows from GitHub with your token. Run: GITHUB_TOKEN=$(gh auth token) npm run demo"
     : 'GITHUB_TOKEN is not set: --github reads workflows from GitHub with a token. Put GITHUB_TOKEN=$(gh auth token) before the command.');
-  // Setup mistakes fail here, not later as unreadable service accounts.
+}
+
+function configureEvidence(tokenFile: string | undefined): CommandEvidence {
   if (tokenFile) checkGcpTokenFile(tokenFile);
   const notes = new Set<string>();
-  const files = [values.grants, ...(values.compare ? [values.compare] : [])];
-  const identity: Record<string, WorkflowIdentityAssessor> = tokenFile ? { gcp: gcpServiceAccounts(tokenFile, notes) } : {};
-  const designated = Object.keys(identity);
-  const runs: { label: string; result: BoundaryResult }[] = [];
-  const warnings = new Set<string>();
-  for (const file of files) {
-    const agent = await loadAgent(file);
-    let workflows;
-    if (values.workflows) {
-      const scope = singleScope(agent);
-      workflows = localWorkflows(values.workflows, scope);
-      // Say so when the checkout is not the repository or branch the grants write to.
-      const checkout = checkoutOf(values.workflows);
-      if (checkout.repository && checkout.repository.toLowerCase() !== scope.repository.toLowerCase())
-        warnings.add(`Warning: ${values.workflows} is from ${checkout.repository}, but ${file} grants writes to ${scope.repository}. Set repository in ${file}.`);
-      if (checkout.branch && checkout.branch !== scope.branch)
-        warnings.add(`Warning: ${values.workflows} is checked out on ${checkout.branch}; its workflows are checked as ${scope.branch} from ${file}.`);
-    } else workflows = githubWorkflows(token!, notes);
-    const result = await checkBoundary({ agent, workflows, ...(designated.length ? { workflowIdentity: identity } : {}) });
-    if (values.github) requireWorkflowFiles(result, file);
-    runs.push({ label: label(file), result });
-  }
-  for (const warning of warnings) process.stderr.write(`${warning}\n`);
-  if (values.json) {
+  return { identity: tokenFile ? { gcp: gcpServiceAccounts(tokenFile, notes) } : {}, notes, warnings: new Set<string>() };
+}
+
+async function inspectAgent(file: string, source: CheckCommand['workflowSource'], evidence: CommandEvidence): Promise<BoundaryRun> {
+  const agent = await loadAgent(file);
+  const workflows = source.kind === 'local'
+    ? localEvidence({ file, directory: source.directory, agent }, evidence.warnings)
+    : githubWorkflows(source.token, evidence.notes);
+  const boundaryResult = await checkBoundary({ agent, workflows, telemetryFile: process.env.II_TELEMETRY_FILE,
+    ...(Object.keys(evidence.identity).length ? { workflowIdentity: evidence.identity } : {}) });
+  if (source.kind === 'github') requireWorkflowFiles(boundaryResult, file);
+  return { label: label(file), result: boundaryResult };
+}
+
+function localEvidence({ file, directory, agent }: { file: string; directory: string; agent: Awaited<ReturnType<typeof loadAgent>> },
+  warnings: Set<string>) {
+  const scope = singleScope(agent);
+  const workflows = localWorkflows(directory, scope);
+  const checkout = checkoutOf(directory);
+  if (checkout.repository && checkout.repository.toLowerCase() !== scope.repository.toLowerCase())
+    warnings.add(`Warning: ${directory} is from ${checkout.repository}, but ${file} grants writes to ${scope.repository}. Set repository in ${file}.`);
+  if (checkout.branch && checkout.branch !== scope.branch)
+    warnings.add(`Warning: ${directory} is checked out on ${checkout.branch}; its workflows are checked as ${scope.branch} from ${file}.`);
+  return workflows;
+}
+
+function printRuns(runs: BoundaryRun[], command: CheckCommand, evidence: CommandEvidence): void {
+  for (const warning of evidence.warnings) process.stderr.write(`${warning}\n`);
+  if (command.json) {
     process.stdout.write(JSON.stringify(runs.map(({ label, result }) => ({ label, subject: result.subject, answer: result.answer,
       admission: result.admission, writable: result.writable, inspected: result.inspected, check: result.execution, report: result.report })), null, 2) + '\n');
   } else {
-    const options = { report: values.report === true, designated };
-    process.stdout.write((runs.length > 1 ? renderComparison(runs, options) : renderResult(runs[0]!.result, options)) + '\n');
-    if (!identity.gcp) process.stderr.write('\nNote: without --gcp-token-file, GCP service accounts that deploy jobs use are listed but not assessed.\n');
-    if (values.workflows) process.stderr.write('Note: local workflow files carry no Actions settings, so Actions is treated as enabled.\n');
+    const options = { report: command.report, designated: Object.keys(evidence.identity) };
+    const output = runs.length > 1 ? renderComparison(runs, options) : renderResult(runs[0]!.result, options);
+    process.stdout.write(output + '\n');
+    if (!evidence.identity.gcp) process.stderr.write('\nNote: without --gcp-token-file, GCP service accounts that deploy jobs use are listed but not assessed.\n');
+    if (command.workflowSource.kind === 'local') process.stderr.write('Note: local workflow files carry no Actions settings, so Actions is treated as enabled.\n');
   }
-  for (const note of notes) process.stderr.write(`Note: ${note}\n`);
-  const answer = runs.at(-1)!.result.answer;
-  return answer === 'yes' ? 1 : answer === 'unknown' ? 2 : 0;
+  for (const note of evidence.notes) process.stderr.write(`Note: ${note}\n`);
 }
 
 main(process.argv.slice(2)).then(code => { process.exitCode = code; }, error => {

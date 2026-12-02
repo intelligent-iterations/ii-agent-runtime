@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compileConfiguration } from '../../src/runtime/configuration.js';
-import { workerResources, validateWorkerResources } from '../../src/pipeline/worker-resources.js';
+import { compileConfiguration } from '../../src/configuration/runtime-configuration.js';
+import { workerResources, validateWorkerResources } from '../../src/execution/worker-resources.js';
 import { fixture } from '../runtime-fixture.js';
 
 test('configured bounded run budgets reach the target unchanged, with a two-hour ceiling', () => {

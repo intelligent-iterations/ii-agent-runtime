@@ -3,9 +3,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { startGateway } from '../src/gateway.js';
-import { loadWorkerFiles } from '../src/worker-files.js';
-import { readdirSync } from 'node:fs';
+import { startGateway } from '../src/logging/cloud-logging-gateway.js';
 
 test('MCP discovery and rejected invocation use the real runtime gateway', async () => {
   let resolutions = 0;
@@ -25,11 +23,4 @@ test('MCP discovery and rejected invocation use the real runtime gateway', async
     const mutation = await client.callTool({ name: 'deleteLog', arguments: { project: 'ii-demo-checkout', logName: 'cloud-functions' } });
     assert.equal(mutation.isError, true); assert.equal(resolutions, 0);
   } finally { await client.close(); await gateway.close(); }
-});
-
-test('only allowlisted worker files cross the application boundary', async () => {
-  await loadWorkerFiles({ workspace: '/workspace',
-    load: async directory => { assert.deepEqual(readdirSync(directory).sort(), ['mcp.mjs', 'package-lock.json', 'package.json', 'probe.mjs', 'run.mjs']); },
-    run: async () => '', setup: async () => ({ exitCode: 0, seconds: 0, timedOut: false }),
-    isolate: async () => { throw Error('Not used'); } });
 });

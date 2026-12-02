@@ -17,7 +17,7 @@ class SecurityRegression(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='sast-regression-') as directory:
             root = Path(directory)
             shutil.copyfile(ROOT / '.semgrepignore', root / '.semgrepignore')
-            target = Path('test/providers/tools/workflow-gcp.test.ts')
+            target = Path('src/permissions/gcp/gcp-workflow-identity.test.ts')
             (root / target).parent.mkdir(parents=True)
             (root / target).write_text(source)
             env = dict(os.environ, SEMGREP_SEND_METRICS='off', SEMGREP_ENABLE_VERSION_CHECK='0')

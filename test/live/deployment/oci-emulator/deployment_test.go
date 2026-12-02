@@ -13,26 +13,26 @@ import (
 	"time"
 )
 
-func TestGeneratedDeployment(t *testing.T) {
+func TestGeneratedDeployment(testContext *testing.T) {
 	handler := ociserver.New(ociserver.DriversFrom(ociprovider.New()))
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(os.Stderr, "OCI emulator: %s %s\n", r.Method, r.URL.Path)
-		handler.ServeHTTP(w, r)
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		fmt.Fprintf(os.Stderr, "OCI emulator: %s %s\n", request.Method, request.URL.Path)
+		handler.ServeHTTP(response, request)
 	}))
 	defer server.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	deadlineContext, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "python3", "../oci.py")
-	cmd.Env = append(os.Environ(), "II_OCI_EMULATOR_ENDPOINT="+server.URL)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
-		t.Fatal(err)
+	emulatorTestCommand := exec.CommandContext(deadlineContext, "python3", "../oci.py")
+	emulatorTestCommand.Env = append(os.Environ(), "II_OCI_EMULATOR_ENDPOINT="+server.URL)
+	emulatorTestCommand.Stdout, emulatorTestCommand.Stderr = os.Stdout, os.Stderr
+	if err := emulatorTestCommand.Run(); err != nil {
+		testContext.Fatal(err)
 	}
 	server.Close()
 	client := &http.Client{Timeout: time.Second}
 	if response, err := client.Get(server.URL); err == nil {
 		response.Body.Close()
-		t.Fatal("emulator still listening")
+		testContext.Fatal("emulator still listening")
 	}
-	t.Log("emulator cleanup confirmed")
+	testContext.Log("emulator cleanup confirmed")
 }

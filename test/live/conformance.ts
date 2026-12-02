@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import type { Worker } from '../../src/pipeline/ports.js';
+import type { Worker } from '../../src/execution/execution-target.js';
 
 /** Send real requests. The caller also checks its outside listener's request count. */
 export async function proveNetwork(worker: Pick<Worker, 'run'>, gateway: string, outside: string) {

@@ -29,6 +29,14 @@ npm ci
 Requirements: Node 22.16+, Git and npm. The demo needs an OpenAI API key (next
 section); the tests and the analysis mode need none.
 
+## Quickstart
+
+Start with the planner and coder's grants, invokers, and routing. [runtime.ts](src/runtime.ts)
+
+After installation, run `npm run quickstart`. It analyzes the bundled project
+and reports the files reachable through the coder. It needs no model key and
+starts neither agent.
+
 ## See it work
 
 `npm run demo` runs the planner and the coder on the OpenAI API, on temporary copies of
@@ -212,12 +220,16 @@ the wiring and the checks work, not how a real model behaves.
 
 | Piece | Where |
 | --- | --- |
-| Tools (`list-files`, `read-file`, `write-file`, `run-script`, `handoff-to-coder`) | `src/workspace.ts`, defined with `defineTool` |
-| Grants, invoker declarations, routing and the analysis summary | `src/system.ts`, using `createGrant` and `analyzeInvocations` |
-| Per-agent tool session, preflight admission, gateway, per-task `narrowGrant` | `src/workflow.ts` |
+| Tool definitions | [List files](src/workspace/list-files-tool.ts), [read file](src/workspace/read-file-tool.ts), [write file](src/workspace/write-file-tool.ts), [run script](src/workspace/run-script-tool.ts), [handoff to coder](src/handoff/handoff-to-coder-tool.ts) |
+| Tool execution | [workspace-tools.ts](src/workspace/workspace-tools.ts) |
+| Grants, invokers, and routing | [runtime.ts](src/runtime.ts) |
+| Per-agent tool sessions, preflight, gateway, and per-task grant narrowing | [handoff-agent-gateway.ts](src/handoff/handoff-agent-gateway.ts) |
+| Planner and coder run order | [handoff-workflow.ts](src/handoff/handoff-workflow.ts) |
+| Worker process and its input and output | [agent-worker.ts](src/agents/agent-worker.ts) |
+| Authority and outcome reports | [handoff-report.ts](src/handoff-report.ts) |
 | The agent loop (Responses protocol, tool calls over HTTP) | `worker/agent.mjs` |
 | The live model (the runtime's OpenAI adapter), its limits and usage | `src/model.ts` |
-| The demo: broad and restricted setups and the outcome checks | `src/demo.ts` |
+| The demo: broad and restricted setups and the outcome checks | `src/handoff-demo.ts` |
 | Test doubles: scripted planner and coder, OpenAI interceptor | `test/scripted-model.ts` |
 
 The planner is activated by a `subagent-handoff.task.submitted` event. Its
@@ -287,3 +299,7 @@ planner handed off `src/cart.js`, the coder multiplied each price by its quantit
 the test script went from exit 1 to exit 0; the restricted coder's 3 writes outside its
 grant were refused with HTTP 403. OpenAI reported 24 requests, 26,984 input tokens and
 1,126 output tokens, at most $0.07 at the configured rates.
+
+## Run telemetry
+
+Set `II_TELEMETRY_FILE` to a writable JSONL path before running a handoff. Each broad or restricted setup writes its own record with measurements from its planner and coder. [Run telemetry](../../RUNTIME_GUIDE.md#run-telemetry)

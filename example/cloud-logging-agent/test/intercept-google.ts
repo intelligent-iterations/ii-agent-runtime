@@ -1,4 +1,4 @@
-import { LOGGING_API } from '../src/cloud-logging.js';
+import { LOGGING_API } from '../src/logging/cloud-logging-read.js';
 
 /**
  * For tests only: a fetch that sends the adapter's Cloud Logging requests to `origin` (the floci-gcp emulator or a

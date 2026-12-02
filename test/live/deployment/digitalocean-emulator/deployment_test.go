@@ -12,40 +12,40 @@ import (
 	"time"
 )
 
-func TestGeneratedDeployment(t *testing.T) {
+func TestGeneratedDeployment(testContext *testing.T) {
 	var endpoint string
-	t.Run("lifecycle", func(t *testing.T) {
-		server := dotest.New(t, dotest.WithActionDelay(100*time.Millisecond))
+	testContext.Run("lifecycle", func(testContext *testing.T) {
+		server := dotest.New(testContext, dotest.WithActionDelay(100*time.Millisecond))
 		endpoint = server.URL()
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		deadlineContext, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "python3", "../digitalocean.py")
-		cmd.Env = append(os.Environ(), "II_DO_EMULATOR_ENDPOINT="+server.URL())
-		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-		if err := cmd.Run(); err != nil {
-			t.Fatal(err)
+		emulatorTestCommand := exec.CommandContext(deadlineContext, "python3", "../digitalocean.py")
+		emulatorTestCommand.Env = append(os.Environ(), "II_DO_EMULATOR_ENDPOINT="+server.URL())
+		emulatorTestCommand.Stdout, emulatorTestCommand.Stderr = os.Stdout, os.Stderr
+		if err := emulatorTestCommand.Run(); err != nil {
+			testContext.Fatal(err)
 		}
-		found := false
+		createRequestFound := false
 		for _, request := range server.Requests() {
 			if request.Method == "POST" && request.Path == "/v2/droplets" && request.Authorized {
-				var body map[string]any
-				if err := json.Unmarshal([]byte(request.Body), &body); err != nil {
-					t.Fatal(err)
+				var createRequest map[string]any
+				if err := json.Unmarshal([]byte(request.Body), &createRequest); err != nil {
+					testContext.Fatal(err)
 				}
-				if body["monitoring"] != true || !strings.Contains(body["user_data"].(string), "docker.io") {
-					t.Fatal("missing generated bootstrap/monitoring")
+				if createRequest["monitoring"] != true || !strings.Contains(createRequest["user_data"].(string), "docker.io") {
+					testContext.Fatal("missing generated bootstrap/monitoring")
 				}
-				found = true
+				createRequestFound = true
 			}
 		}
-		if !found {
-			t.Fatal("provider sent no droplet create")
+		if !createRequestFound {
+			testContext.Fatal("provider sent no droplet create")
 		}
 	})
 	client := &http.Client{Timeout: time.Second}
 	if response, err := client.Get(endpoint + "/v2/droplets"); err == nil {
 		response.Body.Close()
-		t.Fatal("emulator still listening after cleanup")
+		testContext.Fatal("emulator still listening after cleanup")
 	}
-	t.Log("emulator cleanup confirmed")
+	testContext.Log("emulator cleanup confirmed")
 }

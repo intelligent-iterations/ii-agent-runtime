@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -20,19 +20,21 @@ const account = 'gh-e2e-runner@secretmanager-csi-build.iam.gserviceaccount.com';
 
 const execute = promisify(execFile);
 /** Runs the demo command as npm run demo does, and returns its output and every GitHub request it made. */
-async function runDemo(env: Record<string, string>) {
+async function runDemo(environment: Record<string, string>) {
   assert.deepEqual(demo.slice(0, 2), ['tsx', 'src/cli.ts'], 'scripts.demo runs the CLI with tsx');
   const directory = mkdtempSync(join(tmpdir(), 'boundary-demo-'));
   const log = join(directory, 'requests.json');
+  const telemetryFile = join(directory, 'runs.jsonl');
   const options = { cwd: root, timeout: 120000, env: { PATH: process.env.PATH!, HOME: process.env.HOME!, npm_lifecycle_event: 'demo',
-    GITHUB_REQUEST_LOG: log, ...(record ? { GITHUB_RECORD: '1' } : {}), ...env } };
+    GITHUB_REQUEST_LOG: log, II_TELEMETRY_FILE: telemetryFile, ...(record ? { GITHUB_RECORD: '1' } : {}), ...environment } };
   try {
     let result: { code: number; stdout: string; stderr: string };
     try {
       const { stdout, stderr } = await execute(process.execPath, ['--import', 'tsx', '--import', './test/recorded-github.mjs', ...demo.slice(1)], options);
       result = { code: 0, stdout, stderr };
     } catch (error: any) { result = { code: error.code, stdout: error.stdout, stderr: error.stderr }; }
-    return { ...result, requests: JSON.parse(readFileSync(log, 'utf8')) as string[] };
+    const runs = existsSync(telemetryFile) ? readFileSync(telemetryFile, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)) : [];
+    return { ...result, runs, requests: JSON.parse(readFileSync(log, 'utf8')) as string[] };
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }
 /** The section of the comparison output for one grants file. */
@@ -40,8 +42,11 @@ const section = (stdout: string, label: string) => stdout.slice(stdout.indexOf(`
 
 test('the demo: broad grants reach the keyless GCP e2e job (YES), README only is clear', async () => {
   if (record) assert.ok(process.env.GITHUB_TOKEN, 'Recording reads GitHub: run GITHUB_TOKEN=$(gh auth token) GITHUB_RECORD=1 npm run test:demo');
-  const { code, stdout, stderr, requests } = await runDemo({ GITHUB_TOKEN: record ? process.env.GITHUB_TOKEN! : 'recorded-responses-need-no-token' });
+  const { code, stdout, stderr, requests, runs } = await runDemo({ GITHUB_TOKEN: record ? process.env.GITHUB_TOKEN! : 'recorded-responses-need-no-token' });
   assert.equal(code, 0, stderr);
+  assert.deepEqual(runs.map(run => [run.runtime, run.status]), [
+    ['deployment-boundary-check', 'denied'], ['deployment-boundary-check', 'succeeded'],
+  ]);
   assert.match(stdout, /workflow-execution\s+FINDING\s+CLEAR\n/);
   assert.match(stdout, /Preflight admission\s+blocked\s+admitted\n/);
   assert.match(stdout, /Narrowing the grants changed the result: FINDING -> CLEAR\./);
@@ -76,12 +81,12 @@ test('the README shows what the demo prints', async () => {
   assert.ok(sample, 'README "See it work" has the demo output');
   const { stdout, stderr } = await runDemo({ GITHUB_TOKEN: record ? process.env.GITHUB_TOKEN! : 'recorded-responses-need-no-token' });
   // The sample is trimmed: lines marked ... are left out, every other line appears in this order.
-  let at = 0;
+  let previousMatch = 0;
   const output = `${stdout}\n${stderr}`;
   for (const line of sample.split('\n').filter(line => line.trim() && line.trim() !== '...')) {
-    const found = output.indexOf(line, at);
+    const found = output.indexOf(line, previousMatch);
     assert.ok(found >= 0, `README line not in the demo output (or out of order): ${line}`);
-    at = found + line.length;
+    previousMatch = found + line.length;
   }
 });
 

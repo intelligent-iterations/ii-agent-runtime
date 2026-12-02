@@ -8,9 +8,11 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createGrant, defineTool } from '@intelligent-iterations/ii-agent-runtime/runtime';
 import { githubContents } from '@intelligent-iterations/ii-agent-runtime/tools';
-import { checkBoundary, checkGcpTokenFile, checkoutOf, gcpServiceAccounts, githubWorkflows, loadAgent, localWorkflows, requireWorkflowFiles,
-  singleScope, type AgentGrants } from '../src/check.js';
-import { renderComparison, renderResult } from '../src/render.js';
+import { loadAgent, singleScope, type AgentGrants } from '../src/grants/agent-grants.js';
+import { gcpServiceAccounts } from '../src/evidence/service-account-evidence.js';
+import { githubWorkflows, localWorkflows } from '../src/evidence/repository-workflow-evidence.js';
+import { checkBoundary, requireWorkflowFiles } from '../src/preflight/deployment-boundary-preflight.js';
+import { renderComparison, renderResult } from '../src/preflight/boundary-report.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 // The sample acme/functions repository: a deploy workflow and two grants files. The demo itself checks a real repository (demo.test.ts).
@@ -92,8 +94,8 @@ test('a designated GCP reader assesses bindings and bound roles; the token never
   const result = await check(writer(['scripts/deploy-functions.sh']), { workflowIdentity: { gcp: gcpServiceAccounts(tokenFile, new Set(), recordedGcp()) } });
   assert.equal(result.answer, 'yes');
   const path = result.execution.path;
-  const at = path.indexOf(assumesProd);
-  assert.deepEqual(path.slice(at + 1, at + 3), ['service account bindings admit repo:acme/functions:ref:refs/heads/main',
+  const rolePathIndex = path.indexOf(assumesProd);
+  assert.deepEqual(path.slice(rolePathIndex + 1, rolePathIndex + 3), ['service account bindings admit repo:acme/functions:ref:refs/heads/main',
     'gcp:roles/cloudfunctions.developer acme-functions-prod (declared in policy, not provider-evaluated)']);
   const text = renderResult(result, { designated: ['gcp'] });
   assert.ok(!text.includes('no credential designated'));
@@ -150,14 +152,6 @@ test('local workflows never stand in for another repository', async () => {
   assert.throws(() => singleScope({ ...two, grants: [...two.grants, ...writer(['docs/a.md'], 'acme/other').grants] }), /exactly one/);
 });
 
-test('grants modules must export subject, tools and grants', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'boundary-agent-'));
-  try {
-    writeFileSync(join(directory, 'bad.mjs'), 'export default { subject: "agent:x" };\n');
-    await assert.rejects(loadAgent(join(directory, 'bad.mjs')), /must export \{ subject, tools, grants \}/);
-  } finally { rmSync(directory, { recursive: true, force: true }); }
-});
-
 test('the comparison shows the change narrowing makes', async () => {
   const runs = [{ label: 'broad', result: await check(await loadAgent(join(root, 'fixtures/functions/agents/broad.ts'))) },
     { label: 'restricted', result: await check(await loadAgent(join(root, 'fixtures/functions/agents/restricted.ts'))) }];
@@ -167,31 +161,6 @@ test('the comparison shows the change narrowing makes', async () => {
   assert.match(text, /Identities on reported path\s+deployer@acme-functions-prod, deployer@acme-functions-dev \+1\s+-/);
   assert.match(text, /Preflight admission\s+blocked\s+admitted/);
   assert.match(text, /Narrowing the grants changed the result: FINDING -> CLEAR\./);
-});
-
-test('GitHub reads treat unreadable Actions settings as enabled and say so', async () => {
-  const content = Buffer.from(readFileSync(join(workflows, 'deploy.yml'))).toString('base64');
-  const fake = (settings: number, enabled = true): typeof fetch => async input => {
-    const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
-    if (path.endsWith('/actions/permissions')) return settings === 200 ? Response.json({ enabled }) : new Response('{}', { status: settings });
-    if (path.includes('/commits/')) return Response.json({ sha: 'a'.repeat(40) });
-    if (path.endsWith('/contents/.github/workflows')) return Response.json([{ type: 'file', path: '.github/workflows/deploy.yml' }]);
-    if (path.endsWith('/contents/.github/workflows/deploy.yml')) return Response.json({ encoding: 'base64', content });
-    return new Response('{}', { status: 404 });
-  };
-  for (const status of [403, 404]) {
-    const notes = new Set<string>();
-    const evidence = await githubWorkflows('token', notes, fake(status))('acme/functions', 'main', new AbortController().signal);
-    assert.equal(evidence.actionsEnabled, true);
-    assert.equal(evidence.workflows.length, 1);
-    assert.deepEqual([...notes], ['Actions settings for acme/functions need admin access to read, so Actions is treated as enabled.']);
-  }
-  const notes = new Set<string>();
-  const readable = await githubWorkflows('token', notes, fake(200, false))('acme/functions', 'main', new AbortController().signal);
-  assert.equal(readable.actionsEnabled, false);
-  assert.equal(notes.size, 0);
-  // Other failures are not masked: the runtime reports them as incomplete evidence.
-  await assert.rejects(githubWorkflows('token', new Set(), fake(500))('acme/functions', 'main', new AbortController().signal));
 });
 
 test('real-world-sized paths list each service account once and stay readable', async () => {
@@ -206,10 +175,10 @@ test('real-world-sized paths list each service account once and stay readable', 
 });
 
 const cli = promisify(execFile);
-async function runCli(args: string[], env: Record<string, string> = {}) {
+async function runCli(args: string[], environment: Record<string, string> = {}) {
   try {
     const { stdout, stderr } = await cli(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...args],
-      { cwd: root, env: { PATH: process.env.PATH!, HOME: process.env.HOME!, ...env }, timeout: 120000 });
+      { cwd: root, env: { PATH: process.env.PATH!, HOME: process.env.HOME!, ...environment }, timeout: 120000 });
     return { code: 0, stdout, stderr };
   } catch (error: any) { return { code: error.code as number, stdout: error.stdout as string, stderr: error.stderr as string }; }
 }
@@ -242,27 +211,15 @@ test('CLI rejects incomplete or unsafe configuration', async () => {
 });
 
 const grantsSource = readFileSync(join(root, 'fixtures/functions/agents/broad.ts'), 'utf8');
-test('grants files outside this folder, globs and directories fail in plain words', async () => {
+test('the CLI explains when a grants file lives outside the checker folder', async () => {
   const outside = mkdtempSync(join(tmpdir(), 'boundary-outside-'));
-  // Inside the checker folder, so the runtime import resolves.
-  const inside = mkdtempSync(join(root, 'test', '.grants-'));
   try {
     writeFileSync(join(outside, 'coder.ts'), grantsSource);
-    await assert.rejects(loadAgent(join(outside, 'coder.ts')), /^Error: Grants files must be inside this checker folder \(for example agents\/coder\.ts\) so they use the checker's runtime\. Move .*coder\.ts there\.$/);
     const cli = await runCli(['--grants', join(outside, 'coder.ts'), '--workflows', fixture]);
     assert.equal(cli.code, 64);
     assert.match(cli.stderr, /^Grants files must be inside this checker folder/);
     assert.doesNotMatch(cli.stderr, /Require stack|Cannot find/);
-    writeFileSync(join(inside, 'glob.ts'), grantsSource.replace("'docs/guide.md'", "'scripts/**'"));
-    await assert.rejects(loadAgent(join(inside, 'glob.ts')),
-      /glob\.ts: createGrant rejected 'scripts\/\*\*' \(TOOL_INVALID_CONSTRAINT\)\. Grant paths are exact file paths, up to 256 per grant: no globs \(\*\) and no directories\./);
-    writeFileSync(join(inside, 'folder.ts'), grantsSource.replace("'docs/guide.md'", "'scripts/'"));
-    await assert.rejects(loadAgent(join(inside, 'folder.ts')), /folder\.ts: grant path 'scripts\/' is a directory\./);
-    await assert.rejects(loadAgent(join(inside, 'missing.ts')), /^Error: Grants file .*missing\.ts not found\.$/);
-  } finally {
-    rmSync(outside, { recursive: true, force: true });
-    rmSync(inside, { recursive: true, force: true });
-  }
+  } finally { rmSync(outside, { recursive: true, force: true }); }
 });
 
 test('a directory without workflow files is a configuration error, never a clear answer', async () => {
@@ -309,7 +266,6 @@ test('GCP setup mistakes fail at startup with exit 64; failed GCP reads name the
   const directory = mkdtempSync(join(tmpdir(), 'boundary-setup-'));
   try {
     const token = join(directory, 'token');
-    assert.throws(() => checkGcpTokenFile(token), /--gcp-token-file \S+ cannot be read\. Create it with: gcloud auth print-access-token >/);
     const absent = await runCli(['--grants', 'fixtures/functions/agents/broad.ts', '--workflows', fixture, '--gcp-token-file', token]);
     assert.equal(absent.code, 64);
     assert.match(absent.stderr, /^--gcp-token-file \S+ cannot be read\./);
@@ -345,18 +301,3 @@ test("can't tell puts the deciding reason first and names the job", () => inDire
   const comparison = renderComparison([{ label: 'broad', result: broad }, { label: 'narrow', result: narrow }]);
   assert.match(comparison, /Reported path: for a finding, the jobs that run the agent's files; for can't tell, every job that holds credentials\./);
 }));
-
-test('a local checkout of another repository or branch is named', () => {
-  const checkout = mkdtempSync(join(tmpdir(), 'boundary-checkout-'));
-  try {
-    mkdirSync(join(checkout, '.git'));
-    mkdirSync(join(checkout, '.github', 'workflows'), { recursive: true });
-    writeFileSync(join(checkout, '.git', 'config'), '[core]\n\tbare = false\n[remote "origin"]\n\turl = git@github.com:someone/their-app.git\n');
-    writeFileSync(join(checkout, '.git', 'HEAD'), 'ref: refs/heads/dev\n');
-    assert.deepEqual(checkoutOf(join(checkout, '.github', 'workflows')), { repository: 'someone/their-app', branch: 'dev' });
-    writeFileSync(join(checkout, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/acme/functions\n');
-    assert.deepEqual(checkoutOf(join(checkout, '.github', 'workflows')), { repository: 'acme/functions', branch: 'dev' });
-    // Only a checkout's own .github/workflows is matched; fixtures and other folders are not.
-    assert.deepEqual(checkoutOf(workflows), {});
-  } finally { rmSync(checkout, { recursive: true, force: true }); }
-});

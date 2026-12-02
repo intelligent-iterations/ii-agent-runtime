@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { dockerTofuTarget, executionServices, openWorkerStdioEndpoint, openTrustedProcess, runTrustedProcess } from './dist/pipeline/index.js';
+import { dockerTofuTarget, executionServices, openWorkerStdioEndpoint, openTrustedProcess, runTrustedProcess } from './dist/public-api/pipeline.js';
 
 const image = process.argv[2];
 assert.match(image, /^[A-Za-z0-9][A-Za-z0-9./:_-]*@sha256:[a-f0-9]{64}$/);
@@ -19,10 +19,17 @@ const diagnosticProcess = async request => {
       '"$@" 2> >(head -c 8192 > "$PROBE_STDERR"); result=$?; wait; exit "$result"', 'diagnostic', request.command, ...request.args],
       env: { ...request.env, PROBE_STDERR: path } });
   } catch (error) {
-    let detail = ''; try { detail = readFileSync(path, 'utf8').slice(-8000); } catch { /* no child output */ }
-    throw Error(error.message + ': ' + detail);
+    throw Error(error.message + ': ' + retainedDiagnostic(path));
   }
 };
+function retainedDiagnostic(path) {
+  try {
+    return readFileSync(path, 'utf8').slice(-8000);
+  } catch {
+    return '';
+  }
+}
+
 const target = dockerTofuTarget({ parent: root, executablePath: '/usr/local/bin:/usr/bin:/bin',
   namespacePolicyImage: image, workspaceHelperImage: image, services: { ...executionServices, openTofuWorker: options => executionServices.openTofuWorker({ ...options, process: diagnosticProcess }) } });
 const deadline = Date.now() + 360000;

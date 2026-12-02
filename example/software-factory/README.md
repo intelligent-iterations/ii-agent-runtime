@@ -7,6 +7,22 @@ isolated container and the hub replies with the pull request.
 
 Built on [II Agent Runtime](../../README.md).
 
+## Quickstart
+
+Start with the runtime definition for the Factory's settings and the artifact it
+passes to runtime infrastructure. [runtime.ts](src/runtime.ts)
+
+- Worker limits, target, and model settings used by the quickstart. [config.example.json](config.example.json)
+- Policy for who can launch a task. [launch-policy.ts](src/intake/launch-policy.ts)
+- Execution target, Codex harness, model gateway, and GitHub source. [factory-pipeline.ts](src/execution/factory-pipeline.ts)
+- GitHub API calls and scoped installation tokens. [github-api.ts](src/github/github-api.ts) · [github-app-auth.ts](src/github/github-app-auth.ts)
+
+From the repo root, run `npm ci`, then
+`npm --prefix example/software-factory ci` and
+`npm --prefix example/software-factory run quickstart`. The Factory CLI
+validates the bundled Factory configuration, including its GitHub App settings,
+and prints the setup and artifact digests for the SDK configuration. This uses no GitHub organization, registry, or model key.
+
 ## Set up
 
 You need Node.js 22.16+, the GitHub CLI, Docker, and owner access to the organization.
@@ -80,3 +96,7 @@ See [configurable agent hosting](../../modules/remote-host/README.md) for config
 provider implementation status, and the distinction between emulator checks and
 live-cloud verification. Hosting does not introduce a webhook service or change
 the factory's issue workflow.
+
+## Run telemetry
+
+Set the hub repository Actions variable `II_TELEMETRY_FILE` to a writable JSONL path on the runner. For a direct launch, pass it in the trusted process environment. The host records the outcome and available usage for each run. [Run telemetry](../../RUNTIME_GUIDE.md#run-telemetry)

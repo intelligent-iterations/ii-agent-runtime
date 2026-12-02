@@ -10,8 +10,9 @@
     "deployment-boundary-checker": "dist/src/cli.js"
   },
   "scripts": {
-    "build": "tsc",
-    "check": "tsc --noEmit && tsx --test test/*.test.ts",
+    "quickstart": "node scripts/quickstart.mjs",
+    "build": "tsc -p tsconfig.build.json",
+    "check": "tsc --noEmit && tsx --test \"src/**/*.test.ts\" \"test/*.test.ts\"",
     "start": "tsx src/cli.ts",
     "demo": "tsx src/cli.ts --grants agents/broad.ts --compare agents/restricted.ts --github",
     "test:demo": "tsx --test test/demo.test.ts",

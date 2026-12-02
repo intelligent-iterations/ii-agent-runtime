@@ -3,9 +3,9 @@ import test from 'node:test';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { compileDeployment, writeDeployment, applyDeployment, planDeployment } from '../../src/deployment/index.js';
-import { declaration, infrastructures } from './fixtures.js';
-import { UnsupportedDeployment } from '../../src/deployment/contracts.js';
+import { compileDeployment, writeDeployment, applyDeployment, planDeployment } from '../../src/public-api/deployment.js';
+import { declaration, infrastructures } from './deployment-fixtures.js';
+import { UnsupportedDeployment } from '../../src/deployment/deployment-contracts.js';
 
 test('unimplemented hosting providers fail explicitly instead of compiling a forwarding deployment', () => {
   for (const provider of ['cloudflare', 'fastly', 'fly', 'render', 'railway', 'vercel']) {
@@ -32,6 +32,18 @@ for (const provider of Object.keys(infrastructures))
     );
     assert.equal(compileDeployment(structuredClone(input)).configurationDigest, artifact.configurationDigest);
   });
+test('OCI limits the combined metadata payload, including encoded bootstrap and SSH keys', () => {
+  const input = declaration('oci');
+  const artifact = compileDeployment(input);
+  const { metadata } = JSON.parse(artifact.files['main.tf.json']!).resource.oci_core_instance.host;
+  const encodedBootstrap = { ...metadata, ssh_authorized_keys: '' };
+  const availableKeyBytes = 32_000 - Buffer.byteLength(JSON.stringify(encodedBootstrap));
+  input.infrastructure.ssh_authorized_keys = 'x'.repeat(availableKeyBytes);
+  assert.doesNotThrow(() => compileDeployment(input));
+  input.infrastructure.ssh_authorized_keys += 'x';
+  assert.throws(() => compileDeployment(input), /oci.*metadata size limit/i);
+});
+
 test('rejects unknown providers and application-specific deployment fields', () => {
   assert.throws(() => compileDeployment(declaration('missing')));
   assert.throws(() => compileDeployment({ ...declaration('aws'), application: { command: ['serve'] } }), /field/);

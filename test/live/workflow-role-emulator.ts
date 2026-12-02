@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { awsWorkflowRoleAssessor } from '../../src/providers/tools/cloud-evidence.js';
-import { githubPermissionPreflight } from '../../src/providers/tools/github-preflight.js';
-import { githubContents } from '../../src/providers/tools/github.js';
-import { createGrant, createToolSession, defineTool } from '../../src/runtime/tools.js';
-import { admitToolSession, preflightTools } from '../../src/runtime/preflight.js';
-import { runTrustedProcess } from '../../src/providers/shared/process.js';
+import { awsWorkflowRoleAssessor } from '../../src/permissions/aws/aws-evidence.js';
+import { githubPermissionPreflight } from '../../src/permissions/github/workflow-preflight.js';
+import { githubContents } from '../../src/permissions/github/github-contents-tools.js';
+import { createGrant, createToolSession, defineTool } from '../../src/permissions/tool-session.js';
+import { admitToolSession, preflightTools } from '../../src/permissions/tool-preflight.js';
+import { runTrustedProcess } from '../../src/execution/host-process/trusted-process.js';
 
 // Seeded by workflow-role-emulator.py through the emulator's IAM API.
 const [endpoint, role, missingRole, cli] = process.argv.slice(2);

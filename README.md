@@ -1,528 +1,225 @@
-# II Agent Runtime 🫍
+<div align="center">
+
+# <img src="assets/orca.png" width="44" height="44" align="middle" alt=""> II Agent Runtime
+
+![Open source Agent Runtime: Bring your harness. Keep your infrastructure. Permissions, deploy, and telemetry. An orca in a captain's hat swims beside a harbor dock with a sailboat, a tugboat, and a container ship, under a lit lighthouse.](assets/runtime-banner.jpg)
+
+**Run coding agents on infrastructure you control, with permissions enforced outside the agent.**
 
 [![Source version](https://img.shields.io/github/package-json/v/intelligent-iterations/ii-agent-runtime/main?label=source%20version)](package.json)
 [![Node.js: >=22.16](https://img.shields.io/badge/Node.js-%3E%3D22.16-339933?logo=nodedotjs&logoColor=white)](package.json)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
-[![Discord](https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?logo=discord&logoColor=white)](https://discord.gg/DEGQX9RVNn)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/intelligent-iterations/ii-agent-runtime/badge)](https://scorecard.dev/viewer/?uri=github.com/intelligent-iterations/ii-agent-runtime)
+[![Discord: join the community](https://img.shields.io/badge/Discord-join%20the%20community-5865F2?logo=discord&logoColor=white)](https://discord.gg/DEGQX9RVNn)
 
-**[Current support](#what-works-and-whats-next) · [Video demo](example/video-editing/README.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Discord](https://discord.gg/DEGQX9RVNn)**
+[Quickstart](#quickstart) · [In code](#in-code) · [Examples](#examples) · [How it works](#how-it-works) · [What works today](#what-works-today) · [SDK guide](RUNTIME_GUIDE.md) · [Website](https://agentruntime.ca) · [Discord](https://discord.gg/DEGQX9RVNn)
 
-**Secure. Deploy. Measure.**
+</div>
 
-Open infrastructure for the agent harnesses your engineering team already uses.
+II Agent Runtime is an open-source TypeScript SDK for the infrastructure around
+a coding agent. You bring the agent and the task. The runtime:
 
-Bring Claude Code, Codex, OpenCode, or your own harness. `II Agent Runtime` gives you reusable building blocks to configure what your agents can actually access, deploy versioned setups into your infrastructure, and capture the execution data you need to understand and evaluate what happened.
+- **Deploys** a worker where you choose: a VM in your cloud, or a GitHub Actions job.
+- **Isolates** the agent with Docker or OpenShell, under CPU, memory, disk, and time limits.
+- **Enforces** access at a gateway, so credentials never enter the sandbox.
+- **Checks** permissions before a run, including paths you did not intend.
+- **Caps** concurrency, run counts, and spending.
+- **Records** what ran: the configuration, the inputs, and the outcome.
 
-The implemented package is a TypeScript library. You supply the harness, models,
-credentials, infrastructure, storage and workload lifecycle.
+## Quickstart
 
-## Product direction
+Define a runtime, grant it one tool, and run an agent in an isolated worker.
+You need Node.js 22.16 or newer and Docker. No account and no API key.
 
-The sections below describe where we're going. See [what works today](#what-works-and-whats-next) for current support.
-
-[Join our Discord](https://discord.gg/DEGQX9RVNn)
-
----
-
-## Why does this exist?
-
-More teams are being asked to put coding agents to work beyond a developer's laptop.
-
-That creates a bunch of infrastructure work around the agent itself.
-
-You need:
-- to give agents real access without giving them everything.
-
-- repeatable environments to run them in.
-
-- to know who is allowed to launch those environments.
-
-- retain what went into a run and what came out.
-
-- telemetry when something goes wrong.
-
-- evaluation when you want to know whether something can go right reliably.
-
-This is the infrastructure you end up building **around** a coding agent.
-
-That's what `II Agent Runtime` is for.
-
----
-
-## Bring your harness
-
-```mermaid
-flowchart LR
-  subgraph yours["Your prepared workload"]
-    direction TB
-    claude["Claude Code"]
-    codex["Codex"]
-    opencode["OpenCode"]
-    custom["Your harness"]
-  end
-  runtime["II Agent Runtime<br/>Secure · Deploy · Measure"]
-  infra["Your infrastructure"]
-  claude & codex & opencode & custom --> runtime
-  runtime --> infra
-  classDef core fill:#e8f1ff,stroke:#3565a3,color:#17365d
-  class runtime core
-  style yours fill:transparent,stroke:#8796a8
+```sh
+git clone https://github.com/intelligent-iterations/ii-agent-runtime.git
+cd ii-agent-runtime
+npm ci
+npm --prefix example/quickstart ci
+npm --prefix example/quickstart run --silent quickstart
 ```
 
-The intended distribution will include adapters for supported harnesses. Today,
-the package adapts Codex transcript events and executes caller-prepared commands.
+![A terminal running npm run --silent quickstart: an isolated worker is provisioned, the agent's read of the granted welcome.txt is allowed (HTTP 200), its read of private-notes.txt is refused (HTTP 403), and its direct network request is blocked.](assets/quickstart.jpg)
 
-If you have an internal harness or an integration we haven't built, the interfaces are intended to be extended.
+The agent asks for two files on the host and gets the one its grant covers.
+Then it tries the network directly and cannot get out. It is a scripted
+stand-in, not a model, which is why the run needs no key.
 
----
+The whole runtime is one file: [`src/runtime.ts`](example/quickstart/src/runtime.ts).
+[Change the grant, swap the tool, or bring your own harness.](example/quickstart/README.md#make-it-yours)
 
-## Secure
+To use the SDK in your own project, install a pinned revision and follow the
+[SDK guide](RUNTIME_GUIDE.md#use-the-sdk-in-your-project).
 
-Don't rely on a prompt saying:
-
-> "Only access staging. Don't touch production."
-
-Give the agent credentials that **can access staging and cannot access production.**
-
-```mermaid
-flowchart LR
-  agent["Agent workload"] --> key["staging-agent-key<br/>Delivered by your provider"]
-  key --> policy["Provider-enforced access"]
-  policy --> allowed["Allowed<br/>Read repository · Open PR<br/>Deploy staging"]
-  policy -.-> denied["Denied<br/>Deploy production<br/>Access billing"]
-  classDef allow fill:#e8f5ed,stroke:#34734b,color:#194d2e
-  classDef deny fill:#fcebea,stroke:#b34f49,color:#7a2824
-  class allowed allow
-  class denied deny
+```sh
+npm install 'github:intelligent-iterations/ii-agent-runtime#<commit>'
 ```
 
-`II Agent Runtime` gives you a way to configure and validate those boundaries as part of the agent setup.
-
-An agent can be assigned the credentials and resources needed for its job - and nothing else.
-
-The underlying provider still enforces the permission:
-
-```text
-GitHub
-AWS
-Google Cloud
-Azure
-internal APIs
-...
-```
-
-`II Agent Runtime` gives you the layer for defining, checking, and gating with those permissions before the agent runs.
-
-### Check indirect access too
-
-With multiple agents, access can become less obvious.
-
-```mermaid
-flowchart LR
-  a["Agent A<br/>Can create tickets"] -->|Can trigger| b["Agent B<br/>Has deployment access"]
-  b -->|Can deploy| staging["Staging"]
-  a -.->|Indirect influence| staging
-  classDef indirect fill:#fff4d6,stroke:#a87918,color:#63470b
-  class a,b indirect
-```
-
-Agent A may not hold the deployment credential itself, but it can influence something that does.
-
-The planned permission analysis will model these relationships and surface
-circular or indirect paths. Its rule semantics and evaluator remain undecided.
-
-### Gate who can launch the setup
-
-The other side of permissions is the invoker.
-
-A powerful agent setup shouldn't be launchable by everyone just because its credentials are correctly scoped.
-
-```mermaid
-flowchart LR
-  caller["Trusted launching identity"] --> guard{"Allowed to invoke<br/>this setup?"}
-  guard -->|Allowed| check["Check deployment inputs"]
-  check -->|Gate passes| deploy["Deploy setup"]
-  check -->|Gate blocks| stop["Stop before deployment"]
-  guard -->|Denied| stop
-  classDef allow fill:#e8f5ed,stroke:#34734b,color:#194d2e
-  classDef deny fill:#fcebea,stroke:#b34f49,color:#7a2824
-  class deploy allow
-  class stop deny
-```
-
-So security happens at two levels:
-
-**What can this agent actually access?**
-
-and
-
-**Who is allowed to launch an agent with that access?**
-
-No prompt-based security model required.
-
----
-
-## Deploy
-
-An agent is more than the harness binary you happen to run.
-
-A useful setup can include its:
-
-```text
-harness
-container
-repository
-environment
-permissions
-credential references
-infrastructure
-versions
-telemetry configuration
-evaluation context
-```
-
-`II Agent Runtime` treats those inputs as a **versioned deployment setup**.
-
-```mermaid
-flowchart LR
-  setup["Agent setup"] --> runtime["II Agent Runtime"]
-  runtime --> gcp["Google Cloud"]
-  runtime --> aws["AWS"]
-  runtime --> azure["Azure"]
-  runtime --> github["GitHub"]
-  runtime --> custom["Custom provider"]
-  classDef core fill:#e8f1ff,stroke:#3565a3,color:#17365d
-  class runtime core
-```
-
-The goal is a common deployment layer across the environments engineering teams already use.
-
-Underneath, `II Agent Runtime` uses **OpenTofu** for reproducible infrastructure operations.
-
-```mermaid
-flowchart TB
-  setup["Versioned agent setup"] --> checks["Authorize and validate"]
-  checks --> adapter["Provider adapter"]
-  adapter --> tofu["OpenTofu<br/>Create / remove owned infrastructure"]
-  subgraph targets["Your environment"]
-    gcp["Google Cloud"]
-    aws["AWS"]
-    azure["Azure"]
-    github["GitHub"]
-    custom["Custom targets"]
-  end
-  tofu --> gcp & aws & azure & github & custom
-  owner["Your lifecycle integration<br/>Start · Track · Recover · Teardown"] --> workload["Your unattended workload"]
-  gcp & aws & azure & github & custom --> workload
-  classDef core fill:#e8f1ff,stroke:#3565a3,color:#17365d
-  classDef consumer fill:#f3edff,stroke:#7958a1,color:#4c326e
-  class checks,adapter,tofu core
-  class gcp,aws,azure,github,custom,owner,workload consumer
-  style targets fill:transparent,stroke:#8796a8
-```
-
-You keep control of the provider accounts, credentials, state, infrastructure and workload lifecycle.
-
-`II Agent Runtime` gives you the reusable deployment contract and coordination around them.
-
-### Version the whole setup
-
-Find a setup that works?
-
-Keep it.
-
-```text
-repo-fixer@12
-```
-
-Change the container, permissions, environment, harness configuration or infrastructure?
-
-```text
-repo-fixer@13
-```
-
-A new revision doesn't redefine what an old execution used.
-
-That lets you answer:
-
-**What exactly did we deploy?**
-
-**Which permissions did it have?**
-
-**Which environment produced this run?**
-
-**Can we deploy that known setup again?**
-
-This makes the **agent setup reproducible.**
-
----
-
-## Measure
-
-Then the agent actually does some work.
-
-`II Agent Runtime` connects the run back to the evidence needed to understand it.
-
-```mermaid
-flowchart TB
-  inputs["Task + resolved inputs"] --> revision["Setup revision<br/>+ input digest"]
-  revision --> run["Execution"]
-  run --> telemetry["Inputs / outputs<br/>Telemetry + usage"]
-  run --> artifacts["Retained outputs<br/>+ environment evidence"]
-  artifacts --> evaluation["Evaluation attempt"]
-  telemetry -.->|Measurements| record["Linked run record"]
-  evaluation -->|Native results| record
-  classDef evidence fill:#e8f1ff,stroke:#3565a3,color:#17365d
-  class revision,telemetry,artifacts,record evidence
-```
-
-That gives you the raw material for:
-
-**Debugging**
-
-What exactly happened during this run?
-
-**Analytics**
-
-How are agents behaving across hundreds of runs?
-
-**Comparison**
-
-Did the new harness, model, prompt or environment actually change anything?
-
-**Evaluation**
-
-Did the resulting work pass the test that matters?
-
-All of this can give you evidence for performance evaluations
-
----
-
-## Evaluate what the agent produced
-
-Execution and evaluation are separate.
-
-That means one preserved run can be evaluated more than once.
-
-```mermaid
-flowchart LR
-  run["One execution<br/>Retained outputs + task context"]
-  run --> a["SWE-bench<br/>Evaluation attempt A"]
-  run --> b["Harbor<br/>Evaluation attempt B"]
-  run --> c["Changed grading context<br/>New evaluation attempt C"]
-  a --> ra["Native report"]
-  b --> rb["Native reward / result"]
-  c --> rc["Separate result"]
-  classDef attempt fill:#f3edff,stroke:#7958a1,color:#4c326e
-  class a,b,c attempt
-```
-
-Changing an evaluator doesn't rewrite the original execution.
-
-We're building integrations around evaluation environments such as **SWE-bench** and **Harbor**, so execution records can feed their native grading flows instead of requiring another custom export pipeline.
-
-You provide the task-specific pieces the evaluator requires.
-
-`II Agent Runtime` connects:
-
-```mermaid
-flowchart LR
-  task["Task"] <--> setup["Setup"]
-  setup <--> execution["Execution"]
-  execution <--> output["Output"]
-  output <--> evaluator["Evaluator"]
-  evaluator <--> result["Result"]
-```
-
----
-
-## The pieces you shouldn't have to rebuild every time
-
-`II Agent Runtime` is intended to give platform, AgentOps and developer-productivity engineers a useful starting point instead of another blank repository.
-
-|                | `II Agent Runtime` provides                                                                               | You provide                                         |
-| -------------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| **Harness**    | Adapter contracts + supported integrations                                                | Claude Code, Codex, OpenCode or your own            |
-| **Security**   | Credential/resource configuration, validation, relationship analysis and invocation gates | Provider IAM, identities and credential values      |
-| **Deployment** | Versioned setups, provider adapters + OpenTofu coordination                               | Compute, provider access and workload lifecycle     |
-| **Telemetry**  | Harness I/O correlation and execution records                                             | Storage, retention and environment-specific capture |
-| **Evaluation** | Run/output/evaluator contracts + integrations                                             | Evaluators and task-specific grading inputs         |
-| **Management** | TypeScript SDK, CLI and React console                                                     | The environment in which they run                   |
-
-Use the pieces you need.
-
-Extend the pieces specific to your organization.
-
-Keep the underlying infrastructure yours.
-
----
-
-## Deployment targets
-
-The deployment layer is designed to grow across the places teams actually run and coordinate engineering workloads.
-
-| Target                                 | Direction                             |
-| -------------------------------------- | ------------------------------------- |
-| **Local / containerized environments** | Core development path                 |
-| **Google Cloud**                       | Initial cloud target                  |
-| **AWS**                                | Planned provider support              |
-| **Azure**                              | Planned provider support              |
-| **GitHub**                             | Hardened containers on GitHub-hosted runners, scoped App tokens; issue-to-PR workflow lives in the example |
-| **Internal infrastructure**            | Custom adapters                       |
-
-If your company has its own compute platform, sandbox service, runner system or deployment API, `II Agent Runtime` should be something you can extend - not something that forces you to replace it.
-
-### Infrastructure adapters chosen by configuration
-
-The runtime deploys and executes agents through infrastructure adapters selected
-by explicit configuration. Callers supply the workload and execution inputs.
+<details>
+<summary><strong>Reading this as a coding agent?</strong></summary>
+<br/>
+
+Everything here runs without accounts or keys, so you can try it before asking
+your human for credentials.
+
+- Install with `npm ci` at the repository root. It also builds the SDK.
+- Each example is a standalone package. Run `npm --prefix example/<name> ci`,
+  then `npm --prefix example/<name> run --silent quickstart`. Only `quickstart`
+  and `cloud-logging-agent` need Docker.
+- The public API is the set of entry points in the `exports` of
+  [package.json](package.json). [RUNTIME_GUIDE.md](RUNTIME_GUIDE.md) says what
+  each one is for and maps capabilities to source folders.
+- The shortest path to real usage is an example's `src/runtime.ts`.
+- `npm run check` runs the type, boundary, and test checks.
+  [CONTRIBUTING.md](CONTRIBUTING.md) has the rest.
+
+</details>
+
+<p align="center">
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/logos/aws-dark.svg"><img src="assets/logos/aws.svg" alt="AWS" height="30"></picture>&nbsp;&nbsp;&nbsp;
+<img src="assets/logos/azure.svg" alt="Microsoft Azure" height="30">&nbsp;&nbsp;&nbsp;
+<img src="assets/logos/google-cloud.svg" alt="Google Cloud" height="30">&nbsp;&nbsp;&nbsp;
+<img src="assets/logos/oracle-cloud.svg" alt="Oracle Cloud (OCI)" height="12">&nbsp;&nbsp;&nbsp;
+<img src="assets/logos/digitalocean.svg" alt="DigitalOcean" height="30">&nbsp;&nbsp;&nbsp;
+<img src="assets/logos/hetzner.svg" alt="Hetzner" height="30">&nbsp;&nbsp;&nbsp;
+<img src="assets/logos/github-actions.svg" alt="GitHub Actions" height="30">&nbsp;&nbsp;&nbsp;
+<img src="assets/logos/docker.svg" alt="Docker" height="26">
+</p>
+
+## Why
+
+The usual way to limit an agent is a sentence in the prompt:
+
+> "Only read staging. Don't touch production."
+
+That is a request. II Agent Runtime makes it a control. The agent gets access
+that can read staging and cannot touch production, because the agent never
+holds the credential.
+
+## In code
+
+**1. Define a tool.** One bounded operation. Its credential is a reference that
+is resolved outside the sandbox.
 
 ```ts
-import { createExecutionTarget, workerResources } from '@intelligent-iterations/ii-agent-runtime/pipeline';
+import {
+  createGrant,
+  createToolSession,
+  defineTool,
+} from '@intelligent-iterations/ii-agent-runtime/runtime';
 
-const target = createExecutionTarget(compiled, { host, executionTarget });
-try {
-  const worker = await target.provision(workerResources(compiled));
-  // Supply files and execute the application-selected workload using the worker.
-} finally {
-  await target.close();
-}
+const readErrors = defineTool({
+  name: 'read-errors',
+  credential: { provider: 'gcp', resource: 'logging', key: 'reader', assignment: 'support-agent' },
+  operation: {
+    provider: 'gcp',
+    id: 'logging.entries.list',
+    description: 'Read recent errors for one service.',
+    resourceFields: ['project', 'service'],
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['project', 'service'],
+      properties: { project: { type: 'string' }, service: { type: 'string' } },
+    },
+    execute: ({ project, service }, credential) => listErrors(project, service, credential),
+  },
+});
 ```
 
-`environment.hosting` is required. For a VM provider, omit `executionTarget`:
-the runtime uses that provider's IaC and SSH execution adapter. For GitHub, supply
-an explicit target bound to an allocated job; selecting GitHub never dispatches
-a workflow or infers execution on the caller's machine. `host` supplies only
-control-process tools, scratch storage and cloud credentials.
+**2. Grant it.** Exact resources, no wildcards.
 
-Runtime adapters enforce Docker/OpenShell isolation, resource limits, scoped
-credentials, model budgets and cleanup. The deployment API keeps infrastructure
-plans and operation records. Unknown targets and unsupported overrides fail closed.
+```ts
+const grant = createGrant({
+  subject: 'support-agent',
+  tool: readErrors,
+  resources: { project: ['shop-prod'], service: ['checkout'] },
+});
+```
+
+**3. Let the host check every call.** The grant is checked before a credential
+is resolved.
+
+```ts
+const session = createToolSession({
+  subject: 'support-agent',
+  tools: [readErrors],
+  grants: [grant],
+  context,
+  resolveCredential,
+});
+
+await session.invoke('read-errors', { project: 'shop-prod', service: 'checkout' }); // runs
+await session.invoke('read-errors', { project: 'shop-prod', service: 'payments' }); // TOOL_DENIED
+```
+
+`listErrors`, `context`, and `resolveCredential` are your code.
+[Full walkthrough in the SDK guide](RUNTIME_GUIDE.md)
+
+## Examples
+
+Each one is a small tool you can fork, with a `quickstart` that needs no
+account or key.
+
+| Example | What it does | What it shows |
+| --- | --- | --- |
+| [Software Factory](example/software-factory/README.md) | File a GitHub issue, get a pull request. Codex does the work in an isolated worker and the hub replies with the pull request. | A full application on the runtime, with a launch policy, budgets, and tokens scoped to one repository. |
+| [Cloud Logging Agent](example/cloud-logging-agent/README.md) | Ask Codex what failed recently in one Cloud Run service or Cloud Function. | Credential isolation. The gateway holds the Google credential and allows one read on one resource. |
+| [Deployment Boundary Checker](example/deployment-boundary-checker/README.md) | Answer "can my coding agent change anything that runs with production credentials?" before you grant write access. | Permission preflight against GitHub workflow evidence. |
+| [Subagent Handoff](example/subagent-handoff/README.md) | A read-only planner finds the bug and hands a precise fix to a coder. | Cross-agent analysis. It warns that the planner can reach the coder's write access through the handoff. |
+| [Video Editing](example/video-editing/README.md) | Render HyperFrames, Remotion, or MoviePy projects in a disposable worker with no network. | Bounded, offline execution of untrusted code, with cleanup you can verify. |
+
+![Deployment Boundary Checker quickstart using recorded GitHub responses. Broad grants produce FINDING and block admission. Restricted grants produce CLEAR and admit the tool session.](assets/deployment-boundary-quickstart.jpg)
+
+<p align="center"><sub>The Deployment Boundary Checker comparing two grants on the same repository.</sub></p>
+
+## How it works
+
+```mermaid
+flowchart TB
+  app["Your application<br/>agent, task, and grants"]
+  subgraph worker["Isolated worker"]
+    agent["Your agent"]
+  end
+  subgraph host["Trusted host, on your infrastructure"]
+    runtime["II Agent Runtime"]
+    records[("Run records")]
+    gateway["Gateway<br/>holds credentials<br/>checks every call"]
+  end
+  providers["Models and tools<br/>OpenAI, GitHub, cloud APIs"]
+  app -->|"run request"| runtime
+  runtime -->|"provision, run, clean up"| agent
+  agent -->|"scoped requests"| gateway
+  gateway -->|"granted calls only"| providers
+  runtime -->|"when configured"| records
+```
+
+Your application supplies the agent, the task, and the grants. The runtime
+provisions the worker, runs bounded commands, and cleans up. Once the worker is
+isolated, its only route out is the gateway, which holds the credentials and
+checks each call against the grants.
+[Worker lifecycle and permission model](RUNTIME_GUIDE.md)
+
+## What works today
+
+| ✅ Works today | 🚧 Being wired up | 💭 Opinions, pending code |
+| --- | --- | --- |
+| Workers isolated with Docker or OpenShell, with resource limits and cleanup | Claude Code and OpenCode integrations | Grading a saved run with SWE-bench or Harbor without running it again |
+| VMs on AWS, Azure, Google Cloud, OCI, DigitalOcean, and Hetzner through OpenTofu, or a GitHub Actions job you allocated | More places to run a worker | |
+| Scoped tools, and a gateway that holds the credentials | | |
+| Permission preflight with evidence from GitHub, AWS, Google Cloud, and Azure | | |
+| Limits on concurrency, run counts, and spending, plus an OpenAI gateway with request, token, and cost caps | | |
+| Codex, or any harness command you prepare | | |
+| Run records with digests, and opt-in [JSONL telemetry](RUNTIME_GUIDE.md#run-telemetry) | | |
+
+<sub>This is version 0.1, so pin a commit. The cloud adapters are verified against provider emulators with pinned OpenTofu providers. Guest boot, cloud IAM, and live networking are not covered by that, so verify those in your own account. <a href="test/live/deployment/EMULATORS.md">Provider evidence</a> · <a href="modules/remote-host/README.md">Hosting setup</a> · <a href="RUNTIME_GUIDE.md#direction">Direction</a></sub>
+
+## Community
+
+- **[Discord](https://discord.gg/DEGQX9RVNn)**: ask a question, show what you are building, or tell us what broke.
+- **[CONTRIBUTING.md](CONTRIBUTING.md)**: the Coding Law and the checks to run before a pull request.
+- **[SECURITY.md](SECURITY.md)**: report a vulnerability privately.
 
 ---
 
-## The idea
-
-You might be building this today:
-
-```text
-agents
-  │
-  ├── scoped credentials
-  ├── permission validation
-  ├── IAM mappings
-  ├── containers
-  ├── cloud deployment
-  ├── setup versioning
-  ├── telemetry
-  ├── run records
-  ├── artifact capture
-  └── evaluation glue
-```
-
-A lot of that shouldn't need to be rebuilt independently at every company.
-
-So we're building the reusable parts once.
-
-**Secure. Deploy. Measure.**
-
----
-
-## What works and what's next
-
-| Works today | What's next |
-| --- | --- |
-| Execution adapters and `createExecutionTarget`; application orchestration lives in the example | A second adapter for each port |
-| Execution targets: Docker/OpenShell isolation on explicitly bound GitHub compute or six configured VM clouds | Additional execution environments |
-| Bounded command execution and an OpenAI gateway enforcing request, token and spend limits; the example supplies its Codex invocation | Other agent integrations |
-| Code host: GitHub, with short-lived tokens scoped to configured repositories | Other code hosts |
-| Application-owned triggers; GitHub issues implemented in the example | Other application integrations |
-| Isolated workers: the network reaches only the gateway, and keys never enter the worker | Custom images per workload |
-| Dependency setup before the agent starts, with no keys present | Setup limited to package registries |
-| Admission reservations: concurrency and run limits, per-run and monthly budgets reserved before spend | Return unused reservations; cost reporting |
-| Versioned configuration in JSON, YAML or TypeScript, validated and pinned by digest | Saved configuration versions and run history |
-
-The [Software Factory example](example/software-factory/) builds on the runtime: an organization files issues in one private repository, and agents open pull requests in its other repositories.
-
-### Verification
-
-The runtime and independent example have separate test suites and an installed-package
-contract test. The example reaches runtime only through published package exports. On 2026-10-01 the example ran end to end on GitHub: the pipeline checked
-out a test React site, installed its dependencies with `npm ci`, ran Codex in an
-isolated worker that built the site successfully, verified the push and opened
-the pull request. A clean machine and a second organization have not been tested yet.
-
-[Package exports](src/index.ts)
-
-The [video editing example](example/video-editing/) renders a prepared HyperFrames,
-Remotion or MoviePy project in a bounded, offline Docker worker, then validates the
-exported portrait MP4s in a fresh worker. `npm run demo` renders its bundled sample
-and records the run and its cleanup.
-
-## Example: software factory
-
-`example/software-factory` is a reference
-implementation built with II Agent Runtime. Its setup wizard gives an organization
-a private hub repository and a GitHub App. People file issues in the hub, and
-agents run in hardened containers on GitHub-hosted runners and open pull requests
-in the organization's other repositories.
-
-The example includes a worker image recipe, agent configuration and result
-verification. Use it as a starting point, adapt its defaults, or build your own
-application with the runtime's execution, permission and telemetry tools.
-
-## Source layout
-
-- `src/pipeline/`: execution contracts, resource projection and target selection.
-- `src/runtime/`: infrastructure configuration, admission reservations, artifacts and budgets.
-- `src/providers/execution/`: Docker and OpenShell targets and shared execution operations.
-- `src/providers/source/github/`: scoped GitHub credentials and authenticated API transport.
-- `src/providers/model/openai/`: model gateway and usage accounting.
-- `src/providers/gateway/`: worker-facing request mediation.
-- `src/providers/shared/`: trusted process utilities used across adapters.
-- `test/`: matching runtime, pipeline and provider groups; `npm test` discovers all `*.test.ts` files recursively. Live checks remain in `test/live/`.
-- `example/software-factory/`: the consumer example and its own tests.
-
-## Contributing
-
-Use this repository's issues to discuss ideas and bugs, and pull requests to propose changes. Keep public documentation in this README and keep its links self-contained or pointed at public resources. Changes require review before merging.
-
-## Security
-
-Report suspected vulnerabilities privately through [GitHub private vulnerability reporting](https://github.com/intelligent-iterations/ii-agent-runtime/security/advisories/new). Do not include credentials or sensitive details in public issues or pull requests.
-
-## License
-
-Licensed under the [Apache License, Version 2.0](LICENSE).
-Copyright 2026 Intelligent Iterations.
-
-### Agent hosting
-
-Runtime configuration selects the agent host through `environment.hosting`.
-See [configurable agent hosting](modules/remote-host/README.md) for configuration, credentials,
-provider implementation status, and the distinction between emulator checks and
-live-cloud verification.
-
-### Provider emulator acceptance
-
-Cloud deployment acceptance uses only independent upstream emulators and the
-actual pinned provider plugins. Repository-written cloud emulators have been
-removed. All six supported VM providers have independent lifecycle evidence. See
-[coverage and reproduction](test/live/deployment/EMULATORS.md) for exact results,
-commands and limitations. These tests do not prove live-cloud IAM, guest boot or
-complete API equivalence. Local Docker/SSH execution is separate evidence, and
-managed-container API emulation cannot validate a VM adapter.
-
-### Declared invokers
-
-Declare what activates an agent and analyze indirect authority through tool effects.
-The [subagent handoff example](example/subagent-handoff) declares invokers, runs the
-analysis and routes a handoff with the same declaration. Declarations are user-owned
-metadata; analysis produces warnings and does not install triggers.
-
-### Command-line output
-
-The runtime CLI supports command help and text or JSON output. Applications can
-format permission preflight reports through the package's `/cli` export. Run
-`ii-agent-runtime --help` for the commands.
+<p align="center"><sub><a href="LICENSE">Apache License 2.0</a> · Copyright 2026 Intelligent Iterations</sub></p>

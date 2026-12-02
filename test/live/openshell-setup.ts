@@ -3,21 +3,21 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, realpathSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { openshellTarget } from '../../src/providers/execution/openshell/target.js';
-import { workerResources } from '../../src/pipeline/worker-resources.js';
-import { compileConfiguration } from '../../src/runtime/configuration.js';
+import { openshellTarget } from '../../src/execution/openshell/openshell-target.js';
+import { workerResources } from '../../src/execution/worker-resources.js';
+import { compileConfiguration } from '../../src/configuration/runtime-configuration.js';
 import { fixture } from '../runtime-fixture.js';
 const address = process.env.OPENSHELL_TEST_GATEWAY_ADDRESS!;
 for (const scenario of ['install', 'failure', 'timeout', 'cancel', 'output-limit'] as const) {
-  const parent = realpathSync(mkdtempSync(join(tmpdir(), 'openshell-setup-live-')));
-  const target = openshellTarget({ parent, executablePath: process.env.PATH!, host: { gatewayAddress: address } });
+  const parentDirectory = realpathSync(mkdtempSync(join(tmpdir(), 'openshell-setup-live-')));
+  const target = openshellTarget({ parent: parentDirectory, executablePath: process.env.PATH!, host: { gatewayAddress: address } });
   const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
   try {
     const config = fixture();
     const worker = await target.provision(workerResources(compileConfiguration({ ...config, environment: { ...config.environment, provider: 'openshell', cpu: 1, memoryMiB: 1024,
       image: 'node:22-bookworm-slim@sha256:43ac6c60b8f89723f746e8a92ce91abd5017e627ce1ddfe4238355d3a30b772c' } })));
-    const source = join(parent, 'source'); mkdirSync(source);
+    const source = join(parentDirectory, 'source'); mkdirSync(source);
     writeFileSync(join(source, 'package.json'), JSON.stringify({ name: 'setup-proof', version: '1.0.0', dependencies: { 'is-number': '7.0.0' } }));
     writeFileSync(join(source, 'verify-egress.cjs'), String.raw`
 const assert=require('assert/strict'),http=require('http');
@@ -55,7 +55,7 @@ fetch('https://registry.npmjs.org/is-number',{signal:AbortSignal.timeout(3000)})
   } finally {
     if (timer) clearTimeout(timer);
     await target.close();
-    rmSync(parent, { recursive: true, force: true });
+    rmSync(parentDirectory, { recursive: true, force: true });
   }
   console.log(`${scenario}: sandbox deletion confirmed`);
 }

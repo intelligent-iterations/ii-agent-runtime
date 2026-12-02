@@ -1,6 +1,6 @@
-import type { RuntimeConfiguration } from '../src/configuration.js';
+import type { FactoryRuntimeSettings } from '../src/runtime.js';
 
-export function fixture(): RuntimeConfiguration {
+export function fixture(): FactoryRuntimeSettings {
   return {
     schemaVersion: 2, id: 'sample-agent', revision: '1', instructions: 'Make the requested change and verify the result.',
     harness: { name: 'codex', version: '0.156.1', model: 'example-model' },

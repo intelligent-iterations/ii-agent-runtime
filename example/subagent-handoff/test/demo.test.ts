@@ -3,13 +3,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { exampleRoot, loadModelSettings } from '../src/config.js';
-import { demoCostLine, runDemo } from '../src/demo.js';
-import { liveModel, usageSummary, type LiveModelSession, type ModelSession } from '../src/model.js';
-import { CODER } from '../src/system.js';
+import { exampleRoot, loadModelSettings } from '../src/handoff-settings.js';
+import { runDemo } from '../src/handoff-demo.js';
+import { liveModel, usageSummary, type LiveModelSession, type ModelSession } from '../src/agents/handoff-model-session.js';
+import { CODER } from '../src/runtime.js';
 import { interceptOpenAI, scriptedCoder, scriptedModel, scriptedPlanner, type InterceptedCall } from './scripted-model.js';
 
 const NAME = 'sample-cart';
@@ -19,21 +21,27 @@ const TEST_KEY = 'sk-test-intercepted';
 async function interceptedDemo(coder: (model: string) => ModelSession = model => scriptedCoder(NAME, 'test', model)) {
   const lines: string[] = [], calls: InterceptedCall[] = [], sessions: LiveModelSession[] = [];
   const key = process.env.OPENAI_API_KEY;
+  const directory = mkdtempSync(join(tmpdir(), 'handoff-telemetry-'));
+  const telemetryFile = join(directory, 'runs.jsonl');
   process.env.OPENAI_API_KEY = TEST_KEY;
   try {
     const signal = new AbortController().signal;
-    const result = await runDemo({ model: settings.model, signal, print: line => lines.push(line), models: subject => {
+    const result = await runDemo({ model: settings.model, signal, telemetryFile, print: line => lines.push(line), models: subject => {
       const scripted = subject === CODER ? coder(settings.model) : scriptedPlanner(NAME, 'test', settings.model);
       const session = liveModel(settings, signal, { fetch: interceptOpenAI(scripted, calls) });
       sessions.push(session);
       return session;
     } });
-    return { result, lines, calls, sessions, output: lines.join('\n') };
-  } finally { if (key === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = key; }
+    const telemetry = readFileSync(telemetryFile, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+    return { result, lines, calls, sessions, telemetry, output: lines.join('\n') };
+  } finally {
+    if (key === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = key;
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
 
 test('npm run demo with its OpenAI calls intercepted: the same comparison, the same checks', async () => {
-  const { result, lines, calls, sessions, output } = await interceptedDemo();
+  const { result, lines, calls, sessions, telemetry, output } = await interceptedDemo();
   assert.equal(result.ok, true, output);
   assert.deepEqual(result.checks.map(check => check.ok), [true, true, true]);
   for (const setup of [result.broad, result.restricted]) {
@@ -63,26 +71,22 @@ test('npm run demo with its OpenAI calls intercepted: the same comparison, the s
     assert.equal(call.authorization, `Bearer ${TEST_KEY}`);
   }
   const generations = calls.filter(call => call.url.endsWith('/responses')).length;
+  assert.deepEqual(telemetry.map(run => [run.runtime, run.status, run.modelUsage.length, run.gatewayUsage.length]), [
+    ['subagent-handoff', 'succeeded', 2, 2], ['subagent-handoff', 'succeeded', 2, 2],
+  ]);
+  assert.equal(telemetry.flatMap(run => run.modelUsage).reduce((sum, usage) => sum + usage.generationRequests, 0), generations);
   assert.match(usageSummary(sessions, settings), new RegExp(`^Model use reported by OpenAI: ${generations} request\\(s\\) from 4 agent run\\(s\\), .*reserved \\$0\\.\\d+\\.$`));
 });
 
 test('the demo fails, and says which outcome did not hold, when the handoff does not fix the test', async () => {
   const idle = (model: string) => scriptedModel((_request, turn) => [{ type: 'message', id: `msg_${turn}`, role: 'assistant', status: 'completed',
     content: [{ type: 'output_text', text: 'I changed nothing.', annotations: [] }] }], model);
-  const { result, lines, output } = await interceptedDemo(idle);
+  const { result, lines, telemetry, output } = await interceptedDemo(idle);
   assert.equal(result.ok, false);
+  assert.deepEqual(telemetry.map(run => run.status), ['failed', 'failed']);
   assert.deepEqual(result.checks.map(check => check.ok), [false, true, true]);
   assert.match(output, /FAIL Test script exit before -> after: broad 1 -> 1, restricted 1 -> 1 \(expected 1 -> 0\)/);
   assert.equal(lines.at(-1), '\nDemo failed: 1 of 3 checks did not pass (see FAIL above).');
-});
-
-test('one demo run costs at most $4 at the example rates: 4 agent runs, each limited to 16 requests and $1', () => {
-  assert.deepEqual(settings, { model: 'gpt-5.6-terra', inputMicrousdPerMillionTokens: 2_000_000, outputMicrousdPerMillionTokens: 12_000_000 });
-  assert.equal(demoCostLine(settings), 'OpenAI model gpt-5.6-terra at $2.00 input / $12.00 output per 1M tokens. ' +
-    'Each of the 4 agent runs is limited to 16 requests and $1.00, so this demo costs at most $4.00.');
-  // At lower rates, 16 worst-case requests (64,000 input and 4,000 output tokens each) cost less than the $1 cap.
-  assert.match(demoCostLine({ model: 'cheap', inputMicrousdPerMillionTokens: 100_000, outputMicrousdPerMillionTokens: 400_000 }),
-    /limited to 16 requests and \$0\.13, so this demo costs at most \$0\.51\.$/);
 });
 
 test('npm run demo without OPENAI_API_KEY prints one line naming it and how to set it, and exits 1', async () => {

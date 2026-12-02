@@ -4,7 +4,7 @@
   "title": "RuntimeConfiguration",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "id", "revision", "instructions", "harness", "environment", "source", "limits"],
+  "required": ["schemaVersion", "id", "revision", "instructions", "harness", "environment", "limits"],
   "properties": {
     "invokers": {
       "type": "array",
@@ -184,33 +184,6 @@
         }
       }
     },
-    "source": {
-      "description": "Where the code lives. Selects the source host adapter; github is a GitHub App installation that issues short-lived, repository-scoped tokens. permissions is what the agent's token may do in the repository; it defaults to contents: write, for repository writes.",
-      "type": "object", "additionalProperties": false,
-      "required": ["provider", "repository", "appId", "installationId", "additionalRepositories"],
-      "properties": {
-        "provider": { "const": "github" },
-        "repository": { "$ref": "#/definitions/repository" },
-        "appId": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
-        "installationId": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
-        "permissions": { "$ref": "#/definitions/repositoryPermissions" },
-        "requireAppOwner": {
-          "description": "Also require the App itself to be owned by the repository's owner, not only installed there.",
-          "type": "boolean"
-        },
-        "additionalRepositories": {
-          "type": "array", "maxItems": 10,
-          "items": {
-            "type": "object", "additionalProperties": false,
-            "required": ["repository", "permissions"],
-            "properties": {
-              "repository": { "$ref": "#/definitions/repository" },
-              "permissions": { "$ref": "#/definitions/repositoryPermissions" }
-            }
-          }
-        }
-      }
-    },
     "limits": {
       "type": "object", "additionalProperties": false,
       "required": ["enabled", "maxConcurrent", "maxRunsPerSubject", "maxRunsPerMonth", "timeoutMinutes", "maxModelRequests", "maxInputTokensPerRequest", "maxOutputTokensPerRequest", "maxModelCostMicrousdPerRun", "maxCostMicrousdPerMonth", "inputMicrousdPerMillionTokens", "outputMicrousdPerMillionTokens", "computeMicrousdPerMinute"],
@@ -233,15 +206,6 @@
     }
   },
   "definitions": {
-    "repository": { "type": "string", "maxLength": 200, "pattern": "^[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9][a-zA-Z0-9_.-]*$" },
-    "repositoryPermissions": {
-      "type": "object", "additionalProperties": false, "minProperties": 1,
-      "properties": {
-        "contents": { "enum": ["read", "write"] },
-        "issues": { "enum": ["read", "write"] },
-        "pull_requests": { "enum": ["read", "write"] }
-      }
-    },
     "cost": { "type": "integer", "minimum": 1, "maximum": 1000000000000 }
   }
 }

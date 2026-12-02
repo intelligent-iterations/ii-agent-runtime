@@ -2,17 +2,18 @@
 import { Command, Option } from 'commander';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { recoverConnectionLock } from './connection-store.js';
-import { compileConfigurationFile, saveConfigurationArtifact } from '@intelligent-iterations/ii-agent-runtime/runtime';
-import { launchFromHub } from './hub-launch.js';
-import { runInit, type InitOptions } from './init-command.js';
-import { CURRENT_LAYOUT, PRODUCT_NAME } from './identity.js';
+import { recoverConnectionLock } from './onboarding/connection-store.js';
+import { parseConfigurationFile, saveConfigurationArtifact } from '@intelligent-iterations/ii-agent-runtime/runtime';
+import { compileFactoryConfiguration } from './runtime.js';
+import { launchFromHub } from './hub/hub-launch.js';
+import { runInit, type InitOptions } from './onboarding/onboarding-command.js';
+import { CURRENT_LAYOUT, PRODUCT_NAME } from './hub/hub-layout.js';
 
 const execute = promisify(execFile);
 async function ghCredential(): Promise<string> {
   try {
-    const result = await execute('gh', ['auth', 'token', '--hostname', 'github.com'], { encoding: 'utf8', maxBuffer: 32768, timeout: 20000 });
-    const token = result.stdout.trim();
+    const tokenCommand = await execute('gh', ['auth', 'token', '--hostname', 'github.com'], { encoding: 'utf8', maxBuffer: 32768, timeout: 20000 });
+    const token = tokenCommand.stdout.trim();
     if (!token) throw Error();
     return token;
   } catch { throw Error('GitHub CLI authentication unavailable. Run gh auth login for github.com.'); }
@@ -35,18 +36,18 @@ program.command('recover-lock').requiredOption('--directory <path>', 'existing c
     console.log('Connection lock recovered. Rerun init to reconcile the recorded setup phase.');
   });
 program.command('validate').argument('<configuration>', 'YAML or JSON configuration file')
-  .description('Validate configuration and print its canonical identities without launching an agent.')
+  .description('Validate Factory settings and print the runtime artifact identities without launching an agent.')
   .action((path: string) => {
-    const compiled = compileConfigurationFile(path);
-    console.log(JSON.stringify({ setupDigest: compiled.setupDigest, artifactDigest: compiled.artifactDigest }));
+    const { runtime } = compileFactoryConfiguration(parseConfigurationFile(path));
+    console.log(JSON.stringify({ setupDigest: runtime.setupDigest, artifactDigest: runtime.artifactDigest }));
   });
 program.command('compile').argument('<configuration>', 'YAML or JSON configuration file')
   .requiredOption('--output-directory <path>', 'existing parent directory for a new configuration artifact')
-  .description('Save validated canonical JSON and its integrity manifest in a new artifact directory.')
+  .description('Save the compiled runtime configuration and its integrity manifest in a new artifact directory.')
   .action((path: string, options: { outputDirectory: string }) => {
-    const compiled = compileConfigurationFile(path);
-    const directory = saveConfigurationArtifact(options.outputDirectory, compiled.configuration);
-    console.log(JSON.stringify({ directory, setupDigest: compiled.setupDigest, artifactDigest: compiled.artifactDigest }));
+    const { runtime } = compileFactoryConfiguration(parseConfigurationFile(path));
+    const directory = saveConfigurationArtifact(options.outputDirectory, runtime.configuration);
+    console.log(JSON.stringify({ directory, setupDigest: runtime.setupDigest, artifactDigest: runtime.artifactDigest }));
   });
 program.command('init').description(`Create the organization's private ${PRODUCT_NAME} hub, where issues ask agents to change any of its repositories.`)
   .option('--organization <name>', 'GitHub organization (prompted when omitted)')
@@ -61,6 +62,6 @@ program.command('init').description(`Create the organization's private ${PRODUCT
   .addOption(new Option('--worker-image-signer <owner/repository>', 'repository whose build attestation the worker image must carry (optional)'))
   .option('--print-urls', 'print approval URLs instead of opening a local browser (remote or SSH sessions)')
   .option('--callback-port <port>', 'fixed loopback callback port, for forwarding to a remote browser')
-  .action(async (options: InitOptions) => { await runInit(options, { ghCredential, openBrowser }); });
+  .action(async (initOptions: InitOptions) => { await runInit(initOptions, { ghCredential, openBrowser }); });
 
 program.parseAsync().catch(error => { console.error(error instanceof Error ? error.message : 'Factory operation failed'); process.exitCode = 1; });

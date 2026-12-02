@@ -1,4 +1,4 @@
-import { defaultPolicy } from '../src/defaults.js';
+import { defaultPolicy } from '../src/hub/default-hub-policy.js';
 
 /** The default policy with the worker image an organization passes at onboarding (`--worker-image`). */
 export function samplePolicy(): Record<string, any> {

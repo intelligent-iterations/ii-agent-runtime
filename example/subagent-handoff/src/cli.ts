@@ -1,13 +1,13 @@
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { analyzeInvocations } from '@intelligent-iterations/ii-agent-runtime/runtime';
-import { exampleRoot, loadConfig, loadModelSettings } from './config.js';
-import { demoCostLine, runDemo } from './demo.js';
-import { liveModel, usageSummary, type LiveModelConfig, type LiveModelSession } from './model.js';
-import { printExposure, printRun } from './report.js';
-import { describeSystem, summarize } from './system.js';
-import { workspaceTools } from './workspace.js';
-import { projectName, runHandoff } from './workflow.js';
+import { exampleRoot, loadConfig, loadModelSettings, type HandoffConfig } from './handoff-settings.js';
+import { demoCostLine, runDemo } from './handoff-demo.js';
+import { liveModel, usageSummary, type LiveModelConfig, type LiveModelSession } from './agents/handoff-model-session.js';
+import { printExposure, printRun, summarizeHandoffExposure } from './handoff-report.js';
+import { defineHandoffRuntime } from './runtime.js';
+import { projectName, workspaceTools } from './workspace/workspace-tools.js';
+import { runHandoff } from './handoff/handoff-workflow.js';
 
 const HELP = `Subagent handoff: a read-only planner hands a fix to a narrowly scoped coder.
 
@@ -31,42 +31,65 @@ async function withLiveModels<T>(settings: LiveModelConfig, signal: AbortSignal,
   finally { if (sessions.length) console.log(usageSummary(sessions, settings)); }
 }
 
+interface CommandRuntime { signal: AbortSignal; telemetryFile: string | undefined }
+
 async function main() {
   const { values } = parseArgs({ options: { config: { type: 'string' }, demo: { type: 'boolean' }, analyze: { type: 'boolean' },
     broad: { type: 'boolean' }, help: { type: 'boolean' } }, strict: true });
-  if (values.help || (!values.demo && !values.config)) { console.log(HELP); return; }
+  if (values.help || (!values.demo && !values.config)) {
+    console.log(HELP);
+    return;
+  }
   const controller = new AbortController();
+  const runtime = { signal: controller.signal, telemetryFile: process.env.II_TELEMETRY_FILE };
   const stop = () => controller.abort();
-  process.once('SIGINT', stop); process.once('SIGTERM', stop);
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
   try {
     if (values.demo) {
-      if (!process.env.OPENAI_API_KEY) { console.error(MISSING_KEY); process.exitCode = 1; return; }
-      const settings = loadModelSettings(values.config ?? join(exampleRoot(), 'config.example.json'));
-      console.log(demoCostLine(settings));
-      const result = await withLiveModels(settings, controller.signal,
-        models => runDemo({ model: settings.model, models, signal: controller.signal }));
-      if (!result.ok) process.exitCode = 1;
+      await runSample(values.config, runtime);
       return;
     }
-    const config = loadConfig(values.config!, { live: !values.analyze, broad: values.broad === true });
-    const { root, testScript, writable } = config;
-    if (values.analyze) {
-      const name = projectName(root);
-      const tools = workspaceTools({ root, name, onHandoff: () => { throw Error('Analysis only'); } });
-      const system = describeSystem(tools, { name, files: config.files, testScript, ...(writable ? { coderWritablePaths: writable } : {}) });
-      console.log(`Project ${root}: ${config.files.length} file(s) visible to the agents (hidden, key, dependency and build files excluded).`);
-      printExposure(console.log, summarize(analyzeInvocations(system.catalog)), Infinity);
-      return;
-    }
-    liveModel(config, controller.signal); // validate key and rates before touching the project
-    console.log(`Live run on ${root}. The coder edits files in place; use a clean Git working tree.`);
-    const result = await withLiveModels(config, controller.signal, async models => {
-      const result = await runHandoff({ root, task: config.task, testScript, model: config.model,
-        signal: controller.signal, models, ...(writable ? { coderWritablePaths: writable } : {}) });
-      printRun(console.log, result);
-      return result;
-    });
-    if (result.after !== 0) process.exitCode = 1;
-  } finally { process.removeListener('SIGINT', stop); process.removeListener('SIGTERM', stop); }
+    const projectSettings = loadConfig(values.config!, { live: !values.analyze, broad: values.broad === true });
+    if (values.analyze) analyzeProject(projectSettings);
+    else await runProject(projectSettings, runtime);
+  } finally {
+    process.removeListener('SIGINT', stop);
+    process.removeListener('SIGTERM', stop);
+  }
 }
+
+async function runSample(configPath: string | undefined, { signal, telemetryFile }: CommandRuntime): Promise<void> {
+  if (!process.env.OPENAI_API_KEY) {
+    console.error(MISSING_KEY);
+    process.exitCode = 1;
+    return;
+  }
+  const settings = loadModelSettings(configPath ?? join(exampleRoot(), 'config.example.json'));
+  console.log(demoCostLine(settings));
+  const demoResult = await withLiveModels(settings, signal, models => runDemo({ model: settings.model, models, signal, telemetryFile }));
+  if (!demoResult.ok) process.exitCode = 1;
+}
+
+function analyzeProject({ root, files, testScript, writable }: HandoffConfig): void {
+  const name = projectName(root);
+  const tools = workspaceTools({ root, name, onHandoff: () => { throw Error('Analysis only'); } });
+  const system = defineHandoffRuntime(tools, { projectName: name, files, testScript, ...(writable ? { coderWritablePaths: writable } : {}) });
+  console.log(`Project ${root}: ${files.length} file(s) visible to the agents (hidden, key, dependency and build files excluded).`);
+  printExposure(console.log, summarizeHandoffExposure(analyzeInvocations(system.catalog)), Infinity);
+}
+
+async function runProject(projectSettings: HandoffConfig, { signal, telemetryFile }: CommandRuntime): Promise<void> {
+  const { root, task, testScript, model, writable } = projectSettings;
+  liveModel(projectSettings, signal); // Validate credentials and rates before editing the project.
+  console.log(`Live run on ${root}. The coder edits files in place; use a clean Git working tree.`);
+  const exitCode = await withLiveModels(projectSettings, signal, async models => {
+    const handoffResult = await runHandoff({ root, task, testScript, model, signal, models, telemetryFile,
+      ...(writable ? { coderWritablePaths: writable } : {}) });
+    printRun(console.log, handoffResult);
+    return handoffResult;
+  });
+  if (exitCode.after !== 0) process.exitCode = 1;
+}
+
 main().catch(error => { console.error(error instanceof Error ? error.message : 'Subagent handoff failed'); process.exitCode = 1; });
