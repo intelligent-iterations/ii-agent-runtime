@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { awsEvidenceCollector, azureEvidenceCollector } from '../../src/providers/tools/cloud-evidence.js';
-import { awsPermissionPreflight, azurePermissionPreflight } from '../../src/providers/tools/preflight.js';
-import { createGrant, createToolSession, defineTool } from '../../src/runtime/tools.js';
-import { admitToolSession, preflightTools } from '../../src/runtime/preflight.js';
-import { runTrustedProcess } from '../../src/providers/shared/process.js';
+import { awsEvidenceCollector } from '../../src/permissions/aws/aws-evidence.js';
+import { azureEvidenceCollector } from '../../src/permissions/azure/azure-evidence.js';
+import { awsPermissionPreflight, azurePermissionPreflight } from '../../src/permissions/provider-inspectors.js';
+import { createGrant, createToolSession, defineTool } from '../../src/permissions/tool-session.js';
+import { admitToolSession, preflightTools } from '../../src/permissions/tool-preflight.js';
+import { runTrustedProcess } from '../../src/execution/host-process/trusted-process.js';
 
 const [provider, endpoint, resource, expectedIdentity, cli] = process.argv.slice(2);
 assert.ok(provider === 'aws' || provider === 'azure');
@@ -12,7 +13,7 @@ const subject = 'agent:emulator';
 const signal = AbortSignal.timeout(30000);
 const operations = provider === 'aws' ? ['lambda:UpdateFunctionCode', 'lambda:InvokeFunction'] : ['Microsoft.Compute/virtualMachines/runCommand/action'];
 const field = provider === 'aws' ? 'functionArn' : 'resourceId';
-const tools = operations.map((id, i) => defineTool({ name: `assess-${i}`,
+const tools = operations.map((id, operationIndex) => defineTool({ name: `assess-${operationIndex}`,
   credential: { provider, resource: 'emulator', key: 'synthetic', assignment: subject },
   operation: { provider, id, description: 'Assessment only', resourceFields: [field],
     inputSchema: { type: 'object', additionalProperties: false, required: [field], properties: { [field]: { type: 'string' } } },

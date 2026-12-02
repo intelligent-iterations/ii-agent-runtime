@@ -109,6 +109,24 @@ Provisioning credentials and IAM is your application's setup responsibility, not
 a runtime service. Never grant `roles/logging.privateLogViewer`: this reads
 application error logs, not Data Access audit logs.
 
+## Quickstart
+
+The runtime definition shows the agent's log scope, worker limits, and model
+budget. [runtime.ts](src/runtime.ts)
+
+- Tool name, input schema, and credential binding. [cloud-logging-tool.ts](src/logging/cloud-logging-tool.ts)
+- Google API reads, retries, and response filtering. [cloud-logging-read.ts](src/logging/cloud-logging-read.ts)
+- Docker worker setup, Codex execution, and cleanup. [codex-execution.ts](src/codex/codex-execution.ts)
+- The demo read and grant-denial checks. [logging-boundary-demo.ts](src/logging-boundary-demo.ts)
+- Exact grant and scoped gateway. [cloud-logging-gateway.ts](src/logging/cloud-logging-gateway.ts)
+- Google credential resolution on the host. [google-credentials.ts](src/logging/google-credentials.ts)
+- Host error reporting and redaction. [host-diagnostics.ts](src/logging/host-diagnostics.ts)
+
+After installation, run `npm run quickstart`. Docker starts a local Logging
+emulator, seeds a sample service, and runs the actual demo against it. Expect
+7 errors in 4 groups and two denied requests. This needs no Google credentials
+or model key. The emulator container and volume are removed when the check ends.
+
 ## See it work
 
 ```sh
@@ -328,3 +346,7 @@ Colima on November 4.
 API references: [Cloud Logging entries.list](https://cloud.google.com/logging/docs/reference/v2/rest/v2/entries/list),
 [Logging query language](https://cloud.google.com/logging/docs/view/logging-query-language),
 and [Codex MCP configuration](https://developers.openai.com/codex/mcp).
+
+## Run telemetry
+
+Set `II_TELEMETRY_FILE` to a writable JSONL path before running the demo, read, or Codex command. With `start:linux`, put it in a directory shared with Docker. [Run telemetry](../../RUNTIME_GUIDE.md#run-telemetry)

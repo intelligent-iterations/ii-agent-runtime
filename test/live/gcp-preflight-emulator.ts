@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createGrant, createToolSession, defineTool } from '../../src/runtime/tools.js';
-import { admitToolSession, preflightTools } from '../../src/runtime/preflight.js';
-import { gcpEvidenceCollector } from '../../src/providers/tools/cloud-evidence.js';
-import { gcpPermissionPreflight } from '../../src/providers/tools/preflight.js';
-import { gcpCompute } from '../../src/providers/tools/gcp.js';
-import { prepareTools } from '../../src/providers/tools/prepare.js';
-import { openWorkerGateway } from '../../src/providers/gateway/worker.js';
+import { createGrant, createToolSession, defineTool } from '../../src/permissions/tool-session.js';
+import { admitToolSession, preflightTools } from '../../src/permissions/tool-preflight.js';
+import { gcpEvidenceCollector } from '../../src/permissions/gcp/gcp-evidence.js';
+import { gcpPermissionPreflight } from '../../src/permissions/provider-inspectors.js';
+import { gcpCompute } from '../../src/permissions/gcp/gcp-compute-tools.js';
+import { prepareTools } from '../../src/permissions/prepare-tools.js';
+import { openWorkerGateway } from '../../src/gateway/worker-gateway.js';
 
 const image = 'floci/floci-gcp@sha256:eae9683d806ceb643bcb36aee97cdb8cad13c3e2959cd053bf40e481994fde12';
 const name = `ii-preflight-${randomUUID()}`;
@@ -30,7 +30,7 @@ try {
     const value = await response.json() as any;
     if (value.kind === 'compute#operation' && method !== 'GET') {
       const operation = '/compute/v1/' + value.selfLink.split('/compute/v1/')[1];
-      for (let i = 0; i < 100; i++) {
+      for (let attempt = 0; attempt < 100; attempt++) {
         const state = await api('GET', operation);
         if (state.status === 'DONE') { assert.ok(!state.error, JSON.stringify(state.error)); return state; }
         await delay(100);
@@ -40,7 +40,7 @@ try {
     return value;
   }
   let ready = false;
-  for (let i = 0; i < 60; i++) {
+  for (let attempt = 0; attempt < 60; attempt++) {
     try { await api('GET', `${root}/zones/${zone}/machineTypes/e2-standard-2`); ready = true; break; }
     catch { await delay(500); }
   }

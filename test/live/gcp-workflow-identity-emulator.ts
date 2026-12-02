@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createGrant, createToolSession, defineTool } from '../../src/runtime/tools.js';
-import { preflightTools } from '../../src/runtime/preflight.js';
-import { gcpWorkflowServiceAccountAssessor } from '../../src/providers/tools/cloud-evidence.js';
-import { githubPermissionPreflight } from '../../src/providers/tools/github-preflight.js';
-import { githubContents } from '../../src/providers/tools/github.js';
+import { createGrant, createToolSession, defineTool } from '../../src/permissions/tool-session.js';
+import { preflightTools } from '../../src/permissions/tool-preflight.js';
+import { gcpWorkflowServiceAccountAssessor } from '../../src/permissions/gcp/gcp-evidence.js';
+import { githubPermissionPreflight } from '../../src/permissions/github/workflow-preflight.js';
+import { githubContents } from '../../src/permissions/github/github-contents-tools.js';
 
 // Upstream Floci GCP, the same pinned image as the other GCP runners.
 const image = 'floci/floci-gcp@sha256:eae9683d806ceb643bcb36aee97cdb8cad13c3e2959cd053bf40e481994fde12';
@@ -29,7 +29,7 @@ try {
     return response.status === 204 ? {} : response.json();
   }
   let ready = false;
-  for (let i = 0; i < 60; i++) {
+  for (let attempt = 0; attempt < 60; attempt++) {
     try { await api('GET', `/v1/projects/${project}`); ready = true; break; } catch { await delay(500); }
   }
   assert.ok(ready, 'Upstream emulator must start');

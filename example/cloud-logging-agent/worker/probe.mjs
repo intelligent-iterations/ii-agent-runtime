@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-let raw = ''; for await (const chunk of process.stdin) raw += chunk;
-const { endpoint, token } = JSON.parse(raw);
+let requestJson = ''; for await (const chunk of process.stdin) requestJson += chunk;
+const { endpoint, token } = JSON.parse(requestJson);
 const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
 assert.equal(Object.keys(process.env).some(key => /^(GOOGLE_|CLOUDSDK_|GCLOUD_|AWS_|OPENAI_API_KEY)/.test(key)), false);
 assert.equal(existsSync('/var/run/docker.sock'), false);

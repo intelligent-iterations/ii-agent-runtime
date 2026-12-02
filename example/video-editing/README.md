@@ -38,6 +38,20 @@ npm ci
 On macOS, keep the checkout under your home directory: Docker Desktop and Colima
 share only that folder with their Linux VM by default.
 
+## Quickstart
+
+Start with the shared resource limits for both offline workers. [runtime.ts](src/runtime.ts)
+
+- Docker target and worker provisioning inputs. [render-execution.ts](src/render/render-execution.ts)
+- Render, validation, and cleanup order. [render-project.ts](src/render/render-project.ts)
+- Docker mounts and coordinator launch. [docker-coordinator.ts](src/launcher/docker-coordinator.ts)
+- Verify and extract the delivered archive. [render-artifact.ts](src/launcher/render-artifact.ts)
+
+After installation, run `npm run quickstart` to see the fixture-driven render
+and launcher checks. The tests drive the example with intercepted Docker calls
+and assert its output and cleanup reports. The live render below uses Docker
+and produces an MP4.
+
 ## See it work
 
 ```sh
@@ -54,7 +68,7 @@ first run on macOS with Colima, with Docker's build output left out:
 
 ```text
 > video-editing-example@0.1.0 demo
-> tsx src/demo.ts
+> tsx src/video-editing-demo.ts
 
 Building the moviepy renderer image video-editing-moviepy:1b2a600fa9c6 (first run only; several minutes)...
 Building the coordinator image video-editing-coordinator:95ef19bda39b (first run only)...
@@ -282,3 +296,7 @@ redistribute them.
   or the example leaves the previous image in Docker. Remove old ones with
   `docker image ls 'video-editing-*'` and `docker image rm`.
 - No retries, uploads, posting or paid services are used.
+
+## Run telemetry
+
+Set `II_TELEMETRY_FILE` to a writable JSONL path before running the demo. The launcher records the outcome after collecting and verifying the render. [Run telemetry](../../RUNTIME_GUIDE.md#run-telemetry)

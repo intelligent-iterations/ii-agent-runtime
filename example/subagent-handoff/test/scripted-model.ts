@@ -1,5 +1,5 @@
 // Test doubles only. Product code (src/) talks to the real OpenAI API; tests answer in its place.
-import type { ModelSession } from '../src/model.js';
+import type { ModelSession } from '../src/agents/handoff-model-session.js';
 
 type Item = Record<string, unknown>;
 interface Request { model?: string; input?: Item[] }

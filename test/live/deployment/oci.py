@@ -3,8 +3,8 @@
 import base64
 import os
 import subprocess
-from emulator_http import request
-from iac_test import Deployment
+from emulator_http import EmulatorRequest, request
+from iac_test import Deployment, EmulatorProvider
 
 endpoint = os.environ["II_OCI_EMULATOR_ENDPOINT"]
 test = Deployment("oci", "cloudemu@a624a9526f7b55686218532b5282be99e176984f")
@@ -13,7 +13,7 @@ base = "/20160918"
 
 
 def api(method, path, body=None):
-    return request(endpoint, method, base + path, body)
+    return request(endpoint, method, EmulatorRequest(base + path, body=body))
 
 
 try:
@@ -34,7 +34,7 @@ try:
     images = api("GET", "/images?compartmentId=" + compartment)
     assert images
     subprocess.run(
-        ["openssl", "genrsa", "-out", str(test.parent / "synthetic-key.pem"), "2048"],
+        ["openssl", "genrsa", "-out", str(test.run_directory / "synthetic-key.pem"), "2048"],
         check=True,
         capture_output=True,
     )
@@ -47,11 +47,11 @@ try:
             "-N",
             "",
             "-f",
-            str(test.parent / "synthetic-ssh"),
+            str(test.run_directory / "synthetic-ssh"),
         ],
         check=True,
     )
-    ssh_key = (test.parent / "synthetic-ssh.pub").read_text().strip()
+    ssh_key = (test.run_directory / "synthetic-ssh.pub").read_text().strip()
     test.prepare(
         {
             "schemaVersion": 1,
@@ -72,13 +72,12 @@ try:
             },
             "providerConfiguration": {"region": "us-ashburn-1"},
         },
-        "oci",
-        {
+        EmulatorProvider("oci", {
             "tenancy_ocid": compartment,
             "user_ocid": "ocid1.user.oc1..synthetic",
             "fingerprint": "aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99",
-            "private_key_path": str(test.parent / "synthetic-key.pem"),
-        },
+            "private_key_path": str(test.run_directory / "synthetic-key.pem"),
+        }),
     )
     test.environment["TF_VAR_CLIENT_HOST_OVERRIDES"] = ";".join(
         client + "=" + endpoint

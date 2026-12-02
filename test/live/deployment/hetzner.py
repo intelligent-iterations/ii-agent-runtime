@@ -10,12 +10,12 @@ import subprocess
 import sys
 import time
 
-from emulator_http import request
-from iac_test import Deployment
+from emulator_http import EmulatorRequest, request
+from iac_test import Deployment, EmulatorProvider
 
 REVISION = '89beaa1394bc360316f0272b0dcd55f3905cd669'
 test = Deployment('hetzner', 'https://github.com/koval01/hcloud-mock@' + REVISION)
-root = test.parent
+root = test.run_directory
 process = None
 port = None
 key = firewall = None
@@ -24,7 +24,7 @@ token = 't' * 64
 
 
 def api(method, path, body=None):
-    return request(endpoint, method, '/v1' + path, body, token)
+    return request(endpoint, method, EmulatorRequest('/v1' + path, body=body, token=token))
 
 
 try:
@@ -57,7 +57,7 @@ try:
     firewall = api('POST', '/firewalls', {'name': 'test-firewall', 'rules': []})['firewall']['id']
     test.prepare({'schemaVersion': 1, 'id': 'emulated-agent', 'provider': 'hetzner', 'providerConfiguration': {},
         'infrastructure': {'location': 'nbg1', 'server_type': 'cx22', 'image': 'ubuntu-24.04', 'ssh_keys': [key], 'firewall_ids': [firewall]}},
-        'hcloud', {'endpoint': endpoint + '/v1', 'token': token})
+        EmulatorProvider('hcloud', {'endpoint': endpoint + '/v1', 'token': token}))
     outputs = test.operate('apply')['outputs']
     servers = api('GET', '/servers')['servers']
     assert len(servers) == 1

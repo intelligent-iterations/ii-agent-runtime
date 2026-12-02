@@ -8,7 +8,7 @@ test('architectural check rejects prohibited dependencies across supported loadi
     `import x from 'consumer-package';`, `export * from 'consumer-package';`,
     `const x = import('consumer-package');`, `const x = require('consumer-package');`,
     `import x from '../../neighbor/src/index.js';`, `type X = import('consumer-package').X;`,
-    `const x = import(moduleName);`, `const r = createRequire(import.meta.url);`,
+    `import './execution/worker.test.js';`, `const x = import(moduleName);`, `const r = createRequire(import.meta.url);`,
   ]) assert.ok(inspect(code).length > 0, code);
 });
 test('architectural check accepts standard libraries and package internals', () => {

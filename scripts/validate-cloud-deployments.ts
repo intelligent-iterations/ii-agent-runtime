@@ -2,13 +2,13 @@ import { mkdtempSync, symlinkSync, copyFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { compileDeployment, writeDeployment } from '../src/deployment/index.js';
-import { declaration, infrastructures } from '../test/deployment/fixtures.js';
+import { compileDeployment, writeDeployment } from '../src/public-api/deployment.js';
+import { declaration, infrastructures } from '../test/deployment/deployment-fixtures.js';
 const cache = process.env.II_PROVIDER_VALIDATION_CACHE;
-const parent = mkdtempSync(join(tmpdir(), 'ii-deployment-validation-'));
+const parentDirectory = mkdtempSync(join(tmpdir(), 'ii-deployment-validation-'));
 const results = [];
 for (const provider of Object.keys(infrastructures)) {
-  const path = join(parent, provider);
+  const path = join(parentDirectory, provider);
   writeDeployment(path, compileDeployment(declaration(provider)));
   if (cache) {
     symlinkSync(resolve(cache, '.terraform'), join(path, '.terraform'));
@@ -27,6 +27,6 @@ for (const provider of Object.keys(infrastructures)) {
   results.push({ provider, valid: result.valid, diagnostics: result.diagnostics });
   console.log(provider, result.valid ? 'PASS' : JSON.stringify(result.diagnostics));
 }
-writeFileSync(join(parent, 'results.json'), JSON.stringify(results, null, 2));
-console.log('Evidence:', parent);
+writeFileSync(join(parentDirectory, 'results.json'), JSON.stringify(results, null, 2));
+console.log('Evidence:', parentDirectory);
 if (results.some((result) => !result.valid)) process.exitCode = 1;

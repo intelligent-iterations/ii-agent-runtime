@@ -27,6 +27,20 @@ token from the [GitHub CLI](https://cli.github.com): `brew install gh`, then
 `gh auth login`. Any token that can read public repositories also works in
 `GITHUB_TOKEN`.
 
+## Quickstart
+
+Start with the checker's runtime definition for its input grants, inspectors,
+and deadline. [runtime.ts](src/runtime.ts)
+
+- The GitHub write tool shared by the two example grant sets. [github-write-tool.ts](src/grants/github-write-tool.ts)
+- Load the agent's grants. [agent-grants.ts](src/grants/agent-grants.ts)
+- Collect [workflow evidence](src/evidence/repository-workflow-evidence.ts) and [GCP identity evidence](src/evidence/service-account-evidence.ts).
+- Preflight, admission, and the result. [deployment-boundary-preflight.ts](src/preflight/deployment-boundary-preflight.ts)
+
+After installation, run `npm run quickstart`. It runs the checker against
+recorded GitHub responses and prints `FINDING -> CLEAR` for the bundled
+comparison. It needs no GitHub token and makes no GitHub requests.
+
 ## See it work
 
 ```sh
@@ -368,3 +382,7 @@ the live result and records it again. Then update the output above.
 
 There are no runtime source changes in this example. See
 [architecture](ARCHITECTURE.md) for the flow and proof scope.
+
+## Run telemetry
+
+Set `II_TELEMETRY_FILE` to a writable JSONL path before running the checker. A comparison writes one record for each grants file it checks. [Run telemetry](../../RUNTIME_GUIDE.md#run-telemetry)

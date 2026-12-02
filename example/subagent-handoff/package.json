@@ -7,8 +7,9 @@
     "node": ">=22.16"
   },
   "scripts": {
-    "build": "tsc && node scripts/copy-assets.mjs",
-    "check": "tsc --noEmit && tsx --test test/*.test.ts",
+    "quickstart": "tsx src/cli.ts --config config.example.json --analyze",
+    "build": "tsc -p tsconfig.build.json && node scripts/copy-assets.mjs",
+    "check": "tsc --noEmit && tsx --test \"src/**/*.test.ts\" \"test/*.test.ts\"",
     "demo": "tsx src/cli.ts --demo",
     "start": "tsx src/cli.ts",
     "test:demo": "tsx --test test/demo.test.ts",

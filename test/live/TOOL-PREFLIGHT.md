@@ -5,7 +5,7 @@ metadata requests. They never execute the assessed agent operations, mint an
 agent credential, write a workflow, change IAM, or deploy a resource.
 
 ```sh
-II_PREFLIGHT_LIVE=read-only-test-resources node --import tsx test/live/tool-preflight.ts gcp
+II_PREFLIGHT_LIVE=read-only-test-resources node --import tsx test/live/tool-preflight-demo.ts gcp
 ```
 
 Supply the inputs below through the trusted environment before running the

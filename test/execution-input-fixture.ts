@@ -1,4 +1,4 @@
-import type { ExecutionInputs } from '../src/runtime/execution-inputs.js';
+import type { ExecutionInputs } from '../src/configuration/execution-inputs.js';
 import { fixture } from './runtime-fixture.js';
 
 export function inputs(): ExecutionInputs {

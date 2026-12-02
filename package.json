@@ -7,6 +7,9 @@
     "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "tsx scripts/run-tests.ts",
+    "check:examples": "node scripts/check-examples.mjs check",
+    "test:examples:package": "node scripts/check-examples.mjs test:package",
+    "quickstart:sdk": "node scripts/quickstart.mjs",
     "check": "npm run check:types && npm run typecheck && npm run boundaries && npm test",
     "boundaries": "tsx scripts/check-boundaries.ts",
     "prepare": "npm run build",
@@ -30,34 +33,31 @@
   "types": "./dist/index.d.ts",
   "exports": {
     "./tools": {
-      "types": "./dist/providers/tools/index.d.ts",
-      "import": "./dist/providers/tools/index.js"
+      "types": "./dist/public-api/tools.d.ts",
+      "import": "./dist/public-api/tools.js"
     },
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
     "./runtime": {
-      "types": "./dist/runtime/index.d.ts",
-      "import": "./dist/runtime/index.js"
+      "types": "./dist/public-api/runtime.d.ts",
+      "import": "./dist/public-api/runtime.js"
     },
     "./schemas/runtime-configuration.json": "./schemas/runtime-configuration.json",
     "./pipeline": {
-      "types": "./dist/pipeline/index.d.ts",
-      "import": "./dist/pipeline/index.js"
-    },
-    "./github": {
-      "types": "./dist/providers/source/github/index.d.ts",
-      "import": "./dist/providers/source/github/index.js"
+      "types": "./dist/public-api/pipeline.d.ts",
+      "import": "./dist/public-api/pipeline.js"
     },
     "./schemas/execution-inputs.json": "./schemas/execution-inputs.json",
+    "./schemas/invocation-catalog.json": "./schemas/invocation-catalog.json",
     "./deployment": {
-      "types": "./dist/deployment/index.d.ts",
-      "import": "./dist/deployment/index.js"
+      "types": "./dist/public-api/deployment.d.ts",
+      "import": "./dist/public-api/deployment.js"
     },
     "./cli": {
-      "types": "./dist/cli/presentation.d.ts",
-      "import": "./dist/cli/presentation.js"
+      "types": "./dist/public-api/cli.d.ts",
+      "import": "./dist/public-api/cli.js"
     }
   },
   "files": [

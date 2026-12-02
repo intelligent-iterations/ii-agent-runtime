@@ -3,15 +3,15 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dockerTofuTarget, executionServices, type Isolation } from '@intelligent-iterations/ii-agent-runtime/pipeline';
-import { startGateway } from '../src/gateway.js';
-import { loadWorkerFiles } from '../src/worker-files.js';
+import { startGateway } from '../src/logging/cloud-logging-gateway.js';
+import { loadWorkerFiles } from '../src/codex/worker-files.js';
 if (process.platform !== 'linux') {
   // No simulated isolation test: the probe needs a real Linux Docker host.
   console.error('test:isolation needs a Linux Docker host. On macOS, run: npm run test:isolation:linux');
   process.exit(1);
 }
-const parent = mkdtempSync(join(tmpdir(), 'cloud-logging-isolation-'));
-const target = dockerTofuTarget({ parent, executablePath: process.env.PATH!, services: executionServices });
+const parentDirectory = mkdtempSync(join(tmpdir(), 'cloud-logging-isolation-'));
+const target = dockerTofuTarget({ parent: parentDirectory, executablePath: process.env.PATH!, services: executionServices });
 let isolation: Isolation | undefined, gateway: Awaited<ReturnType<typeof startGateway>> | undefined;
 let cleaned = false;
 try {
@@ -36,7 +36,7 @@ try {
   }
   assert.equal(results.length, 0, 'all isolation and target cleanup must succeed');
   cleaned = true;
-  rmSync(parent, { recursive: true });
+  rmSync(parentDirectory, { recursive: true });
 }
 assert.ok(cleaned);
 console.log('Runtime target and firewall cleanup passed.');

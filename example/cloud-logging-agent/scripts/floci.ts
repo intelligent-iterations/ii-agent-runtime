@@ -1,7 +1,7 @@
 // For npm run test:demo only: start, seed and remove the upstream floci-gcp emulator. The CLI never uses it.
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import type { LogEntry } from '../src/cloud-logging.js';
+import type { LogEntry } from '../src/logging/cloud-logging-query.js';
 
 /** Independent upstream emulator, the same immutable image the runtime's GCP proof pins. Nothing here emulates Logging itself. */
 export const FLOCI_IMAGE = 'floci/floci-gcp@sha256:eae9683d806ceb643bcb36aee97cdb8cad13c3e2959cd053bf40e481994fde12';
@@ -29,16 +29,8 @@ export function createFloci(prefix: string): Floci {
     name, endpoint: '',
     async start() {
       attempted = true;
-      docker('run', '--detach', '--rm', '--name', name, '--memory', '512m', '--publish', '127.0.0.1::4588', FLOCI_IMAGE);
-      volumes = docker('inspect', '--format', '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}', name).split(' ').filter(Boolean);
-      const endpoint = `http://${docker('port', name, '4588/tcp').split('\n')[0]}`;
-      if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(endpoint)) throw Error(`Unexpected emulator endpoint ${endpoint}`);
-      const until = Date.now() + 30000;
-      while (!(await fetch(endpoint).then(() => true, () => false))) {
-        if (Date.now() > until) throw Error('Emulator did not become ready');
-        await new Promise(resolve => setTimeout(resolve, 250));
-      }
-      floci.endpoint = endpoint;
+      volumes = startContainer(name);
+      floci.endpoint = await readyEndpoint(name);
     },
     async api(path, body) {
       const response = await fetch(`${floci.endpoint}/v2/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -49,20 +41,37 @@ export function createFloci(prefix: string): Floci {
       if (removed || !attempted) return;
       // The image declares VOLUME /app/data: remove the anonymous volume with the container.
       try { docker('rm', '--force', '--volumes', name); } catch { /* never created, gone, or already being removed; verified below */ }
-      // An interrupted `docker run --rm` can leave removal in progress for a moment: wait for it rather than guess.
-      const gone = (args: string[], failure: string) => {
-        for (const until = Date.now() + 30000; docker(...args);) {
-          if (Date.now() > until) throw Error(failure);
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
-        }
-      };
-      gone(['ps', '--all', '--quiet', '--filter', `name=^/${name}$`], `Emulator cleanup failed; run: docker rm -f -v ${name}`);
+      assertDockerAbsent(['ps', '--all', '--quiet', '--filter', `name=^/${name}$`], `Emulator cleanup failed; run: docker rm -f -v ${name}`);
       for (const volume of volumes)
-        gone(['volume', 'ls', '--quiet', '--filter', `name=^${volume}$`], `Emulator volume cleanup failed; run: docker volume rm ${volume}`);
+        assertDockerAbsent(['volume', 'ls', '--quiet', '--filter', `name=^${volume}$`], `Emulator volume cleanup failed; run: docker volume rm ${volume}`);
       removed = true;
     },
   };
   return floci;
+}
+
+function startContainer(name: string): string[] {
+  docker('run', '--detach', '--rm', '--name', name, '--memory', '512m', '--publish', '127.0.0.1::4588', FLOCI_IMAGE);
+  return docker('inspect', '--format', '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}', name).split(' ').filter(Boolean);
+}
+
+async function readyEndpoint(name: string): Promise<string> {
+  const endpoint = `http://${docker('port', name, '4588/tcp').split('\n')[0]}`;
+  if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(endpoint)) throw Error(`Unexpected emulator endpoint ${endpoint}`);
+  const until = Date.now() + 30_000;
+  while (!(await fetch(endpoint).then(() => true, () => false))) {
+    if (Date.now() > until) throw Error('Emulator did not become ready');
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  return endpoint;
+}
+
+function assertDockerAbsent(args: string[], failure: string): void {
+  // An interrupted docker run may still be removing resources.
+  for (const until = Date.now() + 30_000; docker(...args);) {
+    if (Date.now() > until) throw Error(failure);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+  }
 }
 
 export type Resource = NonNullable<LogEntry['resource']>;

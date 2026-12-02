@@ -1,7 +1,7 @@
-import type { RuntimeConfiguration } from '@intelligent-iterations/ii-agent-runtime/runtime';
+import type { FactoryRuntimeSettings } from '../src/runtime.js';
 
 /** A runtime configuration as a hub launch compiles it, for tests of what the hub says about one. */
-export function fixture(): RuntimeConfiguration {
+export function fixture(): Omit<FactoryRuntimeSettings, 'launchPolicy'> {
   return {
     schemaVersion: 2, id: 'issue-agent', revision: '1', instructions: 'Implement the issue and verify the result.',
     harness: { name: 'codex', version: '0.156.1', model: 'example-model' },

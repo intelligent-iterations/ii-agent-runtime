@@ -1,4 +1,4 @@
-import type { RemoteSession } from '../../../src/providers/execution/remote/channel.js';
+import type { RemoteSession } from '../../../src/execution/remote/remote-command-session.js';
 /** Real SSH + Docker execution conformance. This is a local compute substitute, not a cloud API emulator. */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -8,10 +8,10 @@ import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { sshSession } from '../../../src/providers/execution/remote/ssh.js';
+import { sshSession } from '../../../src/execution/remote/ssh-session.js';
 import { proveNetwork, proveCredentialSeparation } from '../conformance.js';
-import { connectRemoteWorker } from '../../../src/providers/execution/remote/worker.js';
-import { runTrustedProcess } from '../../../src/providers/shared/process.js';
+import { connectRemoteWorker } from '../../../src/execution/remote/remote-worker.js';
+import { runTrustedProcess } from '../../../src/execution/host-process/trusted-process.js';
 
 const root = mkdtempSync(join(homedir(), '.cache/ii-remote-live-'));
 const owner = randomBytes(16).toString('hex');
@@ -27,7 +27,7 @@ let session: RemoteSession | undefined;
 let created = false;
 let consumerCreated = false;
 let hits = 0;
-const gateway = createServer((_req, res) => { hits++; res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write('data: first\n\n'); setTimeout(() => res.end('data: last\n\n'), 50); });
+const gateway = createServer((_request, response) => { hits++; response.writeHead(200, { 'Content-Type': 'text/event-stream' }); response.write('data: first\n\n'); setTimeout(() => response.end('data: last\n\n'), 50); });
 try {
   // A separate container pins the shared image so cleanup must not try to remove it.
   docker('create', '--name', cacheConsumer, '--network', 'none', workerImage, 'sleep', '60');
@@ -61,22 +61,22 @@ try {
     assert.equal(Number(received.trim()), bytes);
     console.log(`Remote ${isolation} stdin: ${bytes} bytes passed`);
   }
-  const isolated = await session.request<{ address: string }>('isolate', {}, 30000);
+  const isolated = await session.request<{ address: string }>('isolate', {}, { timeoutMs: 30000 });
   await new Promise<void>(resolve => gateway.listen(0, '127.0.0.1', resolve));
   const gatewayPort = (gateway.address() as { port: number }).port;
   await session.forward(isolated.address, gatewayPort);
-  await session.request('connect', { port: gatewayPort }, 30000);
+  await session.request('connect', { port: gatewayPort }, { timeoutMs: 30_000 });
   await proveNetwork(worker, `http://${isolated.address}:${gatewayPort}/`, `http://${isolated.address}:1/`);
   assert.equal(hits, 1);
   await proveCredentialSeparation(worker, 'synthetic-host-secret-never-sent');
-  await session.request('seal', {}, 30000);
-  await session.request('close', {}, 60000);
+  await session.request('seal', {}, { timeoutMs: 30000 });
+  await session.request('close', {}, { timeoutMs: 60000 });
   await session.close(); session = undefined;
   assert.equal(docker('ps', '-aq', '--filter', `name=ii-executor-${owner}`), '');
   assert.equal(docker('inspect', cacheConsumer, '--format', '{{.Name}}'), `/${cacheConsumer}`);
   console.log(`Remote host: pinned SSH, real ${isolation} worker, streamed gateway, denied internet, credential separation and cleanup passed`);
 } finally {
-  if (session) { try { await session.request('close', {}, 60000); } catch {} await session.close(); }
+  if (session) { try { await session.request('close', {}, { timeoutMs: 60000 }); } catch {} await session.close(); }
   gateway.closeAllConnections(); await new Promise<void>(resolve => gateway.close(() => resolve()));
   if (created) docker('rm', '-f', name);
   if (consumerCreated) docker('rm', cacheConsumer);

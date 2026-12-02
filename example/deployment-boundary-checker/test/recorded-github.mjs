@@ -21,22 +21,27 @@ globalThis.fetch = async (input, init = {}) => {
   const url = input instanceof Request ? input.url : String(input);
   const method = (init.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
   requested.push(`${method} ${url}`);
-  if (record) {
-    if (method !== 'GET' || new URL(url).origin !== 'https://api.github.com') throw Error(`Not recorded: ${method} ${url} is not a GitHub API read`);
-    const response = await github(input, init);
-    const body = await response.text();
-    // The commit response names its author; the checker reads only its sha, so only the sha is kept.
-    const parsed = JSON.parse(body), kept = /\/commits\/[^/]+$/.test(new URL(url).pathname) && response.ok ? { sha: parsed.sha } : parsed;
-    if (!responses.some(item => item.url === url)) responses.push({ url, status: response.status, body: kept });
-    return new Response(body, { status: response.status, headers: json });
-  }
+  return record ? recordGitHubRead(input, init, { method, url }) : replayGitHubRead(method, url);
+};
+
+async function recordGitHubRead(input, init, { method, url }) {
+  if (method !== 'GET' || new URL(url).origin !== 'https://api.github.com') throw Error(`Not recorded: ${method} ${url} is not a GitHub API read`);
+  const response = await github(input, init);
+  const body = await response.text();
+  // The commit response names its author; the checker reads only its sha, so only the sha is kept.
+  const parsed = JSON.parse(body), kept = /\/commits\/[^/]+$/.test(new URL(url).pathname) && response.ok ? { sha: parsed.sha } : parsed;
+  if (!responses.some(item => item.url === url)) responses.push({ url, status: response.status, body: kept });
+  return new Response(body, { status: response.status, headers: json });
+}
+
+function replayGitHubRead(method, url) {
   const recorded = method === 'GET' ? responses.find(item => item.url === url) : undefined;
   if (!recorded) {
     process.stderr.write(`Refused: no recorded GitHub response for ${method} ${url}\n`);
     throw Error(`No recorded GitHub response for ${method} ${url}`);
   }
   return new Response(JSON.stringify(recorded.body), { status: recorded.status, headers: json });
-};
+}
 
 process.on('exit', () => {
   if (process.env.GITHUB_REQUEST_LOG) writeFileSync(process.env.GITHUB_REQUEST_LOG, JSON.stringify(requested));

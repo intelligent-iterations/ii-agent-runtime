@@ -3,11 +3,11 @@
 // no Google account, no credentials and no model. The emulator exists only here; the CLI always calls Google.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { main } from '../src/app.js';
-import { filterFor } from '../src/cloud-logging.js';
+import { filterFor } from '../src/logging/cloud-logging-query.js';
 import { interceptGoogle, testCredential } from '../test/intercept-google.js';
 import { cloudRunService, createFloci, FLOCI_IMAGE } from './floci.js';
 
@@ -15,27 +15,27 @@ const project = 'ii-demo-shop', service = 'checkout';
 
 /** A small, realistic sample for one Cloud Run service. Only the first 7 entries are in scope for the grant. */
 function sampleEntries(now: number) {
-  const at = (minutesAgo: number) => new Date(now - minutesAgo * 60000).toISOString();
+  const timestampMinutesAgo = (minutesAgo: number) => new Date(now - minutesAgo * 60000).toISOString();
   const log = (inProject: string) => `projects/${inProject}/logs/run.googleapis.com%2Fstderr`;
   const checkout = cloudRunService(service, project);
   const stripe = (orderId: string) => ({ message: 'Stripe API timeout after 10000 ms (POST /v1/payment_intents)', orderId });
   const inventory = 'Inventory read failed: 4 DEADLINE_EXCEEDED: Deadline exceeded after 5.000s (sku book-1)';
   return [
-    { severity: 'ERROR', timestamp: at(4), jsonPayload: stripe('ord_8812') },
-    { severity: 'ERROR', timestamp: at(11), jsonPayload: stripe('ord_8790') },
-    { severity: 'ERROR', timestamp: at(23), jsonPayload: stripe('ord_8771') },
-    { severity: 'ERROR', timestamp: at(7), textPayload: inventory },
-    { severity: 'ERROR', timestamp: at(31), textPayload: inventory },
-    { severity: 'CRITICAL', timestamp: at(15),
+    { severity: 'ERROR', timestamp: timestampMinutesAgo(4), jsonPayload: stripe('ord_8812') },
+    { severity: 'ERROR', timestamp: timestampMinutesAgo(11), jsonPayload: stripe('ord_8790') },
+    { severity: 'ERROR', timestamp: timestampMinutesAgo(23), jsonPayload: stripe('ord_8771') },
+    { severity: 'ERROR', timestamp: timestampMinutesAgo(7), textPayload: inventory },
+    { severity: 'ERROR', timestamp: timestampMinutesAgo(31), textPayload: inventory },
+    { severity: 'CRITICAL', timestamp: timestampMinutesAgo(15),
       textPayload: "Unhandled rejection: TypeError: Cannot read properties of undefined (reading 'priceCents') at cartTotal (/app/src/cart.js:14:31)" },
-    { severity: 'ERROR', timestamp: at(38),
+    { severity: 'ERROR', timestamp: timestampMinutesAgo(38),
       jsonPayload: { message: 'Webhook signature verification failed: no signatures found matching the expected signature', event: 'payment_intent.succeeded' } },
     // Not in scope: lower severity, outside the window, another service, another project.
-    { severity: 'INFO', timestamp: at(5), textPayload: 'POST /checkout 200 412 ms' },
-    { severity: 'WARNING', timestamp: at(4), textPayload: 'Retrying Stripe request (attempt 2 of 3)' },
-    { severity: 'ERROR', timestamp: at(2 * 24 * 60), textPayload: 'Database connection refused: connect ECONNREFUSED 10.0.0.5:5432' },
-    { severity: 'ERROR', timestamp: at(6), textPayload: 'Card authorization handler crashed', resource: cloudRunService('payments', project) },
-    { severity: 'ERROR', timestamp: at(6), textPayload: 'Ledger export failed', inProject: 'ii-demo-ledger' },
+    { severity: 'INFO', timestamp: timestampMinutesAgo(5), textPayload: 'POST /checkout 200 412 ms' },
+    { severity: 'WARNING', timestamp: timestampMinutesAgo(4), textPayload: 'Retrying Stripe request (attempt 2 of 3)' },
+    { severity: 'ERROR', timestamp: timestampMinutesAgo(2 * 24 * 60), textPayload: 'Database connection refused: connect ECONNREFUSED 10.0.0.5:5432' },
+    { severity: 'ERROR', timestamp: timestampMinutesAgo(6), textPayload: 'Card authorization handler crashed', resource: cloudRunService('payments', project) },
+    { severity: 'ERROR', timestamp: timestampMinutesAgo(6), textPayload: 'Ledger export failed', inProject: 'ii-demo-ledger' },
   ].map(({ inProject = project, resource = inProject === project ? checkout : cloudRunService(service, inProject), ...entry }) =>
     ({ logName: log(inProject), resource, ...entry }));
 }
@@ -58,15 +58,19 @@ try {
   const now = Date.now(), entries = sampleEntries(now);
   await floci.api('entries:write', { entries });
   const config = join(directory, 'config.json');
+  const telemetryFile = join(directory, 'runs.jsonl');
   writeFileSync(config, JSON.stringify({ project, resourceType: 'cloud_run_revision', resource: service }));
 
   let credentials = 0;
   const seen: string[] = [];
   const run = async (args: string[]) => {
-    const out: string[] = [], err: string[] = [];
-    const code = await main([...args, '--config', config], { fetch: interceptGoogle(floci.endpoint, seen), out: l => out.push(l), err: l => err.push(l),
-      resolveCredential: () => { credentials++; return testCredential(); } });
-    return { code, out: out.join('\n'), err: err.join('\n') };
+    const stdout: string[] = [], stderr: string[] = [];
+    const code = await main([...args, '--config', config], {
+      telemetryFile,
+      google: { fetch: interceptGoogle(floci.endpoint, seen), resolveCredential: () => { credentials++; return testCredential(); } },
+      terminal: { writeLine: line => stdout.push(line), writeError: line => stderr.push(line) },
+    });
+    return { code, out: stdout.join('\n'), err: stderr.join('\n') };
   };
 
   // 1. The demo itself, exactly as `npm run demo` runs it.
@@ -88,6 +92,11 @@ try {
   for (const args of [['--resource', 'payments'], ['--project', 'ii-demo-ledger']])
     await assert.rejects(run(['--read', '--minutes', '60', ...args]), /denied by the gateway grant \(HTTP 403\)/);
   assert.equal(seen.length, 2, 'denied requests never reach the emulator'); assert.equal(credentials, 2, 'denied requests never resolve a credential');
+  const runs = readFileSync(telemetryFile, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(runs.map(run => [run.runtime, run.status, run.gatewayUsage[0].requests]), [
+    ['cloud-logging', 'succeeded', 3], ['cloud-logging', 'succeeded', 1],
+    ['cloud-logging', 'failed', 1], ['cloud-logging', 'failed', 1],
+  ]);
 
   // What the emulator returns for the exact query, before the adapter's own scope check: it ignores resource.labels.
   const raw = await floci.api('entries:list', { resourceNames: [`projects/${project}`], pageSize: 100,

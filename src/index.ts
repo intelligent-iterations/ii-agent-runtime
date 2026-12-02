@@ -1,4 +1,4 @@
 // Infrastructure, permission policies and execution adapters. Applications own their workflows.
-export * from './pipeline/index.js';
-export * from './runtime/index.js';
-export * from './deployment/index.js';
+export * from './public-api/pipeline.js';
+export * from './public-api/runtime.js';
+export * from './public-api/deployment.js';

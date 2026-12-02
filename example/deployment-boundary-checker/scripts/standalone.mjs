@@ -12,10 +12,10 @@ import assert from 'node:assert/strict';
 const runtimeName = '@intelligent-iterations/ii-agent-runtime';
 const example = fileURLToPath(new URL('../', import.meta.url));
 // If npm needs Git, it never reads the system Git config or asks a credential helper (no keychain prompts).
-const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: '' };
-const run = (command, args, cwd) => execFileSync(command, args, { cwd, env, stdio: 'inherit', timeout: 600000 });
+const environment = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: '' };
+const run = (command, args, cwd) => execFileSync(command, args, { cwd, env: environment, stdio: 'inherit', timeout: 600000 });
 // The compiled CLI reads GitHub through the tests' recorded responses, so a placeholder token is enough.
-const recorded = { ...env, GITHUB_TOKEN: 'recorded-responses-need-no-token' };
+const recorded = { ...environment, GITHUB_TOKEN: 'recorded-responses-need-no-token' };
 delete recorded.GITHUB_RECORD;
 // Build output, installed packages, local settings and test leftovers stay behind, as in a fresh copy.
 const local = new Set(['node_modules', 'dist', '.env']);
@@ -35,16 +35,17 @@ const temp = mkdtempSync(join(tmpdir(), 'deployment-boundary-standalone-'));
 try {
   const destination = join(temp, 'deployment-boundary-checker');
   cpSync(example, destination, { recursive: true, filter: copied });
-  for (const directory of ['src', 'agents', 'scripts', 'test']) for (const name of readdirSync(join(destination, directory))) {
-    const source = readFileSync(join(destination, directory, name), 'utf8');
-    assert.ok(!/from ['"](?:\.\.\/){2,}|ii-agent-runtime\/src/.test(source), `${directory}/${name} must use installed runtime exports only`);
+  for (const directory of ['src', 'agents', 'scripts', 'test']) {
+    for (const entry of readdirSync(join(destination, directory), { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile() || !/\.[cm]?[jt]s$/.test(entry.name)) continue;
+      const source = readFileSync(join(entry.parentPath, entry.name), 'utf8');
+      assert.ok(!/from ['"](?:\.\.\/){2,}|ii-agent-runtime\/src/.test(source), `${entry.name} must use installed runtime exports only`);
+    }
   }
   if (runtime) {
-    // Build the runtime and install it as the packed package, not as a link into this repository.
-    run('npm', ['run', 'build'], runtime);
-    const [{ filename }] = JSON.parse(execFileSync('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', temp],
-      { cwd: runtime, env, encoding: 'utf8' }));
-    run('npm', ['install', '--no-audit', '--no-fund', join(temp, filename)], destination);
+    const tarball = process.env.II_RUNTIME_PACKAGE_TARBALL ?? execFileSync(process.execPath,
+      [join(runtime, 'scripts', 'pack-runtime.mjs'), temp], { env: environment, encoding: 'utf8', timeout: 120000 }).trim();
+    run('npm', ['install', '--no-audit', '--no-fund', tarball], destination);
   } else run('npm', ['ci', '--no-audit', '--no-fund'], destination);
   assert.ok(!lstatSync(join(destination, 'node_modules', runtimeName)).isSymbolicLink(), 'the copy must use an installed runtime, not a link');
   // The demo itself reads a real repository on GitHub; test:demo runs the same command against recorded responses.

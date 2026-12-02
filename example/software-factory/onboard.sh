@@ -7,7 +7,7 @@ set -euo pipefail
 
 # The Factory lives in example/software-factory; the runtime it builds on is the repository root.
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-[ -f "$root/package.json" ] && [ -d "$root/src/pipeline" ] || { echo 'Run onboard.sh from a checkout of the agent runtime repository.' >&2; exit 1; }
+[ -f "$root/package.json" ] && [ -d "$root/src/execution" ] || { echo 'Run onboard.sh from a checkout of the agent runtime repository.' >&2; exit 1; }
 cd "$root"
 
 # Color only on a terminal, and never when NO_COLOR is set (https://no-color.org).
