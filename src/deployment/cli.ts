@@ -1,11 +1,16 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { createStarter, starterSummary, StarterRefusal, STARTER_HARNESSES, STARTER_TEMPLATE_FOLDERS, type StarterHarness } from '../init/create-starter.js';
 import { compileDeployment, writeDeployment } from './compile-deployment.js';
 import { validateDeploymentInfrastructure, planDeployment, applyDeployment } from './deployment-operations.js';
+import { painter, terminalColor } from '../init/terminal-style.js';
 import { terminalText } from '../permissions/format-preflight-report.js';
 
 const commands = {
+  init: { usage: 'init [directory] [--harness <stand-in|codex>]', description: 'Write a starter runtime into a new directory. Default: agent-runtime. --harness codex writes a Codex starter.', flags: ['harness'], required: [] },
   compile: { usage: 'compile <host-declaration.json> --output-directory <directory>', description: 'Compile infrastructure from an execution-host declaration.', flags: ['output-directory'], required: ['output-directory'] },
   validate: { usage: 'validate <directory>', description: 'Validate infrastructure against provider schemas.', flags: [], required: [] },
   plan: { usage: 'plan <directory> [--destroy]', description: 'Save an infrastructure plan and review digest.', flags: ['destroy'], required: [] },
@@ -14,9 +19,11 @@ const commands = {
 type Command = keyof typeof commands;
 class UsageError extends Error {}
 const args = process.argv.slice(2);
+/** The starters ship in templates/, one level above the folder holding the compiled CLI. */
+const starterTemplates = fileURLToPath(new URL('../../templates/', import.meta.url));
 const argumentOptions = {
   'output-directory': { type: 'string' }, 'plan-digest': { type: 'string' },
-  destroy: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, format: { type: 'string' },
+  destroy: { type: 'boolean' }, harness: { type: 'string' }, help: { type: 'boolean', short: 'h' }, format: { type: 'string' },
 } as const;
 // Read the requested format even when strict argument parsing will report an error.
 const jsonErrors = parseArgs({ args, options: argumentOptions, allowPositionals: true, strict: false }).values.format === 'json';
@@ -44,9 +51,15 @@ async function main(): Promise<void> {
     console.log(help());
     return;
   }
-  if (!isCommand(name)) throw new UsageError('Specify a supported command: compile, validate, plan, apply');
+  if (!isCommand(name)) throw new UsageError('Specify a supported command: init, compile, validate, plan, apply');
   if (values.help) {
     console.log(help(name));
+    return;
+  }
+  if (name === 'init') {
+    if (positionals.length > 2) throw new UsageError(`Usage: ii-agent-runtime ${commands.init.usage}`);
+    validateCommandFlags(name, values);
+    initialize(path ?? 'agent-runtime', starterHarness(values.harness), values);
     return;
   }
   if (!path || positionals.length !== 2) throw new UsageError(`Usage: ii-agent-runtime ${commands[name].usage}`);
@@ -111,6 +124,17 @@ async function executeCommand(command: Command, path: string, values: CommandOpt
   }
 }
 
+function starterHarness(requested: string | undefined): StarterHarness {
+  if (requested === undefined) return 'stand-in';
+  if (!(STARTER_HARNESSES as readonly string[]).includes(requested)) throw new UsageError(`--harness must be ${STARTER_HARNESSES.join(' or ')}`);
+  return requested as StarterHarness;
+}
+
+function initialize(directory: string, harness: StarterHarness, values: CommandOptions): void {
+  createStarter({ templateDirectory: join(starterTemplates, STARTER_TEMPLATE_FOLDERS[harness]), directory });
+  console.log(values.format === 'json' ? JSON.stringify({ status: 'created', directory }) : starterSummary(directory, harness, painter(terminalColor(process.env, process.stdout))));
+}
+
 function compile(path: string, directory: string, emit: Output): void {
   const source = readFileSync(path, 'utf8');
   let declaration: unknown;
@@ -129,6 +153,7 @@ main().catch(error => {
   const usage = error instanceof UsageError;
   const message = error instanceof Error ? error.message : 'Deployment failed';
   console.error(jsonErrors ? JSON.stringify({ error: { code: usage ? 'INVALID_ARGUMENTS' : 'OPERATION_FAILED', message } })
+    : error instanceof StarterRefusal ? terminalText(message)
     : `Error: ${terminalText(message)}${usage ? '\nRun ii-agent-runtime --help for usage.' : ''}`);
   process.exitCode = usage ? 2 : 1;
 });

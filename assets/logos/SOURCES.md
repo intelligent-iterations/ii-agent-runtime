@@ -1,6 +1,6 @@
 # Logo sources
 
-Static SVG files used by the "Runs on" row in the README. They are plain markup (paths and gradients only, no scripts, external references or embedded images). Each logo remains a trademark of its owner and is shown only to identify the platform it names.
+The README's [feature list](../../README.md#features) uses these static SVG files. Each logo remains a trademark of its owner and is shown only to identify the platform it names.
 
 | File | Shows | Source URL | License |
 | --- | --- | --- | --- |

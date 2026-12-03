@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { once } from 'node:events';
 import { cpSync, mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -41,13 +44,35 @@ test('runs the agent through the gateway and confirms cleanup', async () => {
   // The direct-network probe points at a closed local port, so the test never depends on the internet.
   const runtime = { ...quickstartRuntime, agent: { ...quickstartRuntime.agent, networkProbe: 'http://127.0.0.1:9' } };
   await runQuickstart({ runtime, report: line => lines.push(line), createTarget: () => interceptedDockerTarget(events) });
-  const output = lines.join('\n');
-  assert.match(output, /agent: read welcome\.txt: allowed \(HTTP 200\) "Hello from the host\."/);
-  assert.match(output, /agent: read private-notes\.txt: refused \(HTTP 403\)\n/);
-  assert.match(output, /agent: open http:\/\/127\.0\.0\.1:9 directly: blocked \(/);
-  assert.match(output, /The gateway handled 2 requests\./);
-  assert.match(output, /Cleaned up the worker, its isolation, the gateway, and temporary files\./);
+  assert.deepEqual(lines, [
+    [
+      '  ✓ read welcome.txt          allowed   "Hello from the host."',
+      '  ✗ read private-notes.txt    refused   not in the grant',
+      '  ✗ open http://127.0.0.1:9   blocked   the worker has no route to the internet',
+    ].join('\n'),
+    '',
+    'Cleaned up the worker and everything it used.',
+  ]);
   assert.deepEqual(events, ['provision', 'load', 'isolate', 'connect', 'close isolation', 'close target']);
+});
+
+test('an outcome that was not expected is reported in plain words, fails the run, and still cleans up', async () => {
+  const events: string[] = [];
+  const lines: string[] = [];
+  // Granting private-notes.txt makes the read that should be refused succeed; a reachable probe shows an open network.
+  const reachable = createServer((_request, response) => response.end('open'));
+  await once(reachable.listen(0, '127.0.0.1'), 'listening');
+  const probe = `http://127.0.0.1:${(reachable.address() as AddressInfo).port}`;
+  const runtime = { ...quickstartRuntime, tool: { ...quickstartRuntime.tool, grantedPaths: ['welcome.txt', 'private-notes.txt'] },
+    agent: { ...quickstartRuntime.agent, networkProbe: probe } };
+  try {
+    await assert.rejects(runQuickstart({ runtime, report: line => lines.push(line), createTarget: () => interceptedDockerTarget(events) }),
+      /The run did not go as expected: see the lines marked !/);
+  } finally { reachable.close(); }
+  assert.match(lines[0]!, /^  ! read private-notes\.txt +allowed {3}but it should have been refused \(HTTP 200\)$/m);
+  assert.match(lines[0]!, /^  ! open http:\/\/127\.0\.0\.1:\d+ +reached {3}the worker is not isolated \(HTTP 200\)$/m);
+  assert.equal(lines.at(-1), 'Cleaned up the worker and everything it used.');
+  assert.deepEqual(events.slice(-2), ['close isolation', 'close target']);
 });
 
 test('cleans up and fails when the agent command fails', async () => {

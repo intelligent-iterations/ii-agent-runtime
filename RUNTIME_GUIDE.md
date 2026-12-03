@@ -203,11 +203,10 @@ capabilities and live-provider checks are under [test/](test).
 
 ## Direction
 
-The SDK is designed for prepared harness commands. The current model gateway
-and usage handling cover OpenAI, and the Software Factory example shows how to
-supply a Codex invocation. Broader harness integrations such as Claude Code and
-OpenCode, additional execution environments, and downstream evaluation workflows
-remain areas of development.
+The SDK runs prepared harness commands. The model gateway and usage handling
+cover OpenAI, and the Software Factory example shows how to supply a Codex
+invocation. Native Claude Code and OpenCode integrations and additional execution
+environments are longer-term directions.
 
 The intended evaluation flow uses retained inputs and outputs to run external
 evaluators such as SWE-bench or Harbor. The application supplies evaluator-specific

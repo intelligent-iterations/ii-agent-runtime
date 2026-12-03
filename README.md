@@ -12,48 +12,62 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/intelligent-iterations/ii-agent-runtime/badge)](https://scorecard.dev/viewer/?uri=github.com/intelligent-iterations/ii-agent-runtime)
 [![Discord: join the community](https://img.shields.io/badge/Discord-join%20the%20community-5865F2?logo=discord&logoColor=white)](https://discord.gg/DEGQX9RVNn)
 
-[Quickstart](#quickstart) · [In code](#in-code) · [Examples](#examples) · [How it works](#how-it-works) · [What works today](#what-works-today) · [SDK guide](RUNTIME_GUIDE.md) · [Website](https://agentruntime.ca) · [Discord](https://discord.gg/DEGQX9RVNn)
+[Why](#why-this-exists) · [Features](#features) · [Quickstart](#quickstart) · [Examples](#examples) · [What works today](#what-works-today) · [SDK guide](RUNTIME_GUIDE.md) · [Website](https://agentruntime.ca)
 
 </div>
 
-II Agent Runtime is an open-source TypeScript SDK for the infrastructure around
-a coding agent. You bring the agent and the task. The runtime:
+## Why this exists
 
-- **Deploys** a worker where you choose: a VM in your cloud, or a GitHub Actions job.
-- **Isolates** the agent with Docker or OpenShell, under CPU, memory, disk, and time limits.
-- **Enforces** access at a gateway, so credentials never enter the sandbox.
-- **Checks** permissions before a run, including paths you did not intend.
-- **Caps** concurrency, run counts, and spending.
-- **Records** what ran: the configuration, the inputs, and the outcome.
+The usual way to limit a coding agent is a sentence in its prompt:
+
+> "Only read staging. Don't touch production."
+
+That is a request. The agent still holds the keys.
+
+II Agent Runtime makes it a control. The agent runs in an isolated worker, and
+a gateway outside it holds the credentials and checks every call.
+
+## Features
+
+- **Deploy where you choose.** Your cloud, a GitHub Actions job, or Docker on your laptop.
+
+  <p>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="assets/logos/aws-dark.svg"><img src="assets/logos/aws.svg" alt="AWS" height="28"></picture>&nbsp;&nbsp;&nbsp;
+  <img src="assets/logos/azure.svg" alt="Microsoft Azure" height="28">&nbsp;&nbsp;&nbsp;
+  <img src="assets/logos/google-cloud.svg" alt="Google Cloud" height="28">&nbsp;&nbsp;&nbsp;
+  <img src="assets/logos/oracle-cloud.svg" alt="Oracle Cloud (OCI)" height="12">&nbsp;&nbsp;&nbsp;
+  <img src="assets/logos/digitalocean.svg" alt="DigitalOcean" height="28">&nbsp;&nbsp;&nbsp;
+  <img src="assets/logos/hetzner.svg" alt="Hetzner" height="28">&nbsp;&nbsp;&nbsp;
+  <img src="assets/logos/github-actions.svg" alt="GitHub Actions" height="28">&nbsp;&nbsp;&nbsp;
+  <img src="assets/logos/docker.svg" alt="Docker" height="24">
+  </p>
+
+- **Isolate the agent.** A fresh worker per run, with CPU, memory, disk, and time limits. Removed when the run ends.
+- **Credential proxy.** Keys stay at a gateway outside the worker. The agent never sees them.
+- **Grant exact access.** Define tools with configured access. Broad keys can be narrowed programmatically.
+- **Security checks.** Preflight shows what the agent could reach, including the workflow it could edit to reach more.
+- **Record what ran.** Configuration, inputs, digests, and opt-in JSONL telemetry.
+- **Cap the spend.** Concurrency, run counts, monthly cost, and each run's requests and tokens.
 
 ## Quickstart
 
-Define a runtime, grant it one tool, and run an agent in an isolated worker.
-You need Node.js 22.16 or newer and Docker. No account and no API key.
-
-```sh
-git clone https://github.com/intelligent-iterations/ii-agent-runtime.git
-cd ii-agent-runtime
-npm ci
-npm --prefix example/quickstart ci
-npm --prefix example/quickstart run --silent quickstart
-```
-
-![A terminal running npm run --silent quickstart: an isolated worker is provisioned, the agent's read of the granted welcome.txt is allowed (HTTP 200), its read of private-notes.txt is refused (HTTP 403), and its direct network request is blocked.](assets/quickstart.jpg)
-
-The agent asks for two files on the host and gets the one its grant covers.
-Then it tries the network directly and cannot get out. It is a scripted
-stand-in, not a model, which is why the run needs no key.
-
-The whole runtime is one file: [`src/runtime.ts`](example/quickstart/src/runtime.ts).
-[Change the grant, swap the tool, or bring your own harness.](example/quickstart/README.md#make-it-yours)
-
-To use the SDK in your own project, install a pinned revision and follow the
-[SDK guide](RUNTIME_GUIDE.md#use-the-sdk-in-your-project).
+Needs Node.js 22.16 or newer, Docker, and an OpenAI key.
 
 ```sh
 npm install 'github:intelligent-iterations/ii-agent-runtime#<commit>'
+npx ii-agent-runtime init --harness codex
+read -rs OPENAI_API_KEY && export OPENAI_API_KEY
+node agent-runtime/run.mjs
 ```
+
+<img src="assets/quickstart-run.svg" alt="Codex runs in an isolated worker. Reading welcome.txt is allowed, reading private-notes.txt is refused because it is not in the grant, and Codex reports both. The run used 4 model requests, about 8 cents." width="760">
+
+`read -rs` keeps the key in your shell, not in a file. It goes to the gateway, never to the agent.
+
+Edit `agent-runtime/runtime.mjs` to change what the agent runs and can reach.
+
+- **No key?** `npx ii-agent-runtime init` runs the same starter with a scripted agent.
+- **An example app:** [Software Factory](example/software-factory/README.md) turns a GitHub issue into a pull request.
 
 <details>
 <summary><strong>Reading this as a coding agent?</strong></summary>
@@ -75,31 +89,11 @@ your human for credentials.
 
 </details>
 
-<p align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/logos/aws-dark.svg"><img src="assets/logos/aws.svg" alt="AWS" height="30"></picture>&nbsp;&nbsp;&nbsp;
-<img src="assets/logos/azure.svg" alt="Microsoft Azure" height="30">&nbsp;&nbsp;&nbsp;
-<img src="assets/logos/google-cloud.svg" alt="Google Cloud" height="30">&nbsp;&nbsp;&nbsp;
-<img src="assets/logos/oracle-cloud.svg" alt="Oracle Cloud (OCI)" height="12">&nbsp;&nbsp;&nbsp;
-<img src="assets/logos/digitalocean.svg" alt="DigitalOcean" height="30">&nbsp;&nbsp;&nbsp;
-<img src="assets/logos/hetzner.svg" alt="Hetzner" height="30">&nbsp;&nbsp;&nbsp;
-<img src="assets/logos/github-actions.svg" alt="GitHub Actions" height="30">&nbsp;&nbsp;&nbsp;
-<img src="assets/logos/docker.svg" alt="Docker" height="26">
-</p>
+<details>
+<summary><strong>What it looks like in code</strong></summary>
+<br/>
 
-## Why
-
-The usual way to limit an agent is a sentence in the prompt:
-
-> "Only read staging. Don't touch production."
-
-That is a request. II Agent Runtime makes it a control. The agent gets access
-that can read staging and cannot touch production, because the agent never
-holds the credential.
-
-## In code
-
-**1. Define a tool.** One bounded operation. Its credential is a reference that
-is resolved outside the sandbox.
+**1. Define a tool.** Its credential is resolved outside the sandbox.
 
 ```ts
 import {
@@ -110,7 +104,9 @@ import {
 
 const readErrors = defineTool({
   name: 'read-errors',
-  credential: { provider: 'gcp', resource: 'logging', key: 'reader', assignment: 'support-agent' },
+  credential: {
+    provider: 'gcp', resource: 'logging', key: 'reader', assignment: 'support-agent',
+  },
   operation: {
     provider: 'gcp',
     id: 'logging.entries.list',
@@ -137,8 +133,7 @@ const grant = createGrant({
 });
 ```
 
-**3. Let the host check every call.** The grant is checked before a credential
-is resolved.
+**3. Check every call.**
 
 ```ts
 const session = createToolSession({
@@ -149,29 +144,29 @@ const session = createToolSession({
   resolveCredential,
 });
 
-await session.invoke('read-errors', { project: 'shop-prod', service: 'checkout' }); // runs
-await session.invoke('read-errors', { project: 'shop-prod', service: 'payments' }); // TOOL_DENIED
+await session.invoke('read-errors', {
+  project: 'shop-prod', service: 'checkout',
+}); // allowed
+await session.invoke('read-errors', {
+  project: 'shop-prod', service: 'payments',
+}); // TOOL_DENIED
 ```
 
-`listErrors`, `context`, and `resolveCredential` are your code.
-[Full walkthrough in the SDK guide](RUNTIME_GUIDE.md)
+`listErrors`, `context`, and `resolveCredential` are your code. [SDK guide](RUNTIME_GUIDE.md)
+
+</details>
 
 ## Examples
 
-Each one is a small tool you can fork, with a `quickstart` that needs no
-account or key.
+Each one runs with `npm run quickstart`, without an account or key.
 
-| Example | What it does | What it shows |
-| --- | --- | --- |
-| [Software Factory](example/software-factory/README.md) | File a GitHub issue, get a pull request. Codex does the work in an isolated worker and the hub replies with the pull request. | A full application on the runtime, with a launch policy, budgets, and tokens scoped to one repository. |
-| [Cloud Logging Agent](example/cloud-logging-agent/README.md) | Ask Codex what failed recently in one Cloud Run service or Cloud Function. | Credential isolation. The gateway holds the Google credential and allows one read on one resource. |
-| [Deployment Boundary Checker](example/deployment-boundary-checker/README.md) | Answer "can my coding agent change anything that runs with production credentials?" before you grant write access. | Permission preflight against GitHub workflow evidence. |
-| [Subagent Handoff](example/subagent-handoff/README.md) | A read-only planner finds the bug and hands a precise fix to a coder. | Cross-agent analysis. It warns that the planner can reach the coder's write access through the handoff. |
-| [Video Editing](example/video-editing/README.md) | Render HyperFrames, Remotion, or MoviePy projects in a disposable worker with no network. | Bounded, offline execution of untrusted code, with cleanup you can verify. |
-
-![Deployment Boundary Checker quickstart using recorded GitHub responses. Broad grants produce FINDING and block admission. Restricted grants produce CLEAR and admit the tool session.](assets/deployment-boundary-quickstart.jpg)
-
-<p align="center"><sub>The Deployment Boundary Checker comparing two grants on the same repository.</sub></p>
+| Example | What it does |
+| --- | --- |
+| [Software Factory](example/software-factory/README.md) | File a GitHub issue, get a pull request. |
+| [Cloud Logging Agent](example/cloud-logging-agent/README.md) | Ask Codex what failed recently in one cloud service. |
+| [Deployment Boundary Checker](example/deployment-boundary-checker/README.md) | Check whether an agent could reach production credentials. |
+| [Subagent Handoff](example/subagent-handoff/README.md) | A read-only planner hands a precise fix to a coder. |
+| [Video Editing](example/video-editing/README.md) | Render video projects in a worker with no network. |
 
 ## How it works
 
@@ -194,31 +189,27 @@ flowchart TB
   runtime -->|"when configured"| records
 ```
 
-Your application supplies the agent, the task, and the grants. The runtime
-provisions the worker, runs bounded commands, and cleans up. Once the worker is
-isolated, its only route out is the gateway, which holds the credentials and
-checks each call against the grants.
-[Worker lifecycle and permission model](RUNTIME_GUIDE.md)
+[Worker lifecycle and permissions](RUNTIME_GUIDE.md)
 
 ## What works today
 
-| ✅ Works today | 🚧 Being wired up | 💭 Opinions, pending code |
+| ✅ Works today | 🚧 Being wired up | 💭 Planned, no code yet |
 | --- | --- | --- |
-| Workers isolated with Docker or OpenShell, with resource limits and cleanup | Claude Code and OpenCode integrations | Grading a saved run with SWE-bench or Harbor without running it again |
-| VMs on AWS, Azure, Google Cloud, OCI, DigitalOcean, and Hetzner through OpenTofu, or a GitHub Actions job you allocated | More places to run a worker | |
-| Scoped tools, and a gateway that holds the credentials | | |
-| Permission preflight with evidence from GitHub, AWS, Google Cloud, and Azure | | |
-| Limits on concurrency, run counts, and spending, plus an OpenAI gateway with request, token, and cost caps | | |
-| Codex, or any harness command you prepare | | |
-| Run records with digests, and opt-in [JSONL telemetry](RUNTIME_GUIDE.md#run-telemetry) | | |
+| Docker workers with CPU, memory, disk, and time limits | Self-hosting setup | Claude Code and OpenCode |
+| Scoped tools, exact grants, credentials held at the gateway | Git pushes limited to the run's own branch | Model providers beyond OpenAI |
+| Codex, through an OpenAI gateway with request, token, and cost caps | Run traces and task replay in Software Factory | Child runs with narrower access |
+| Limits on concurrency, run counts, and spending | | Approval in the middle of a run |
+| Run records with digests, and opt-in [JSONL telemetry](RUNTIME_GUIDE.md#run-telemetry) | | An append-only run journal |
+| Cloud VMs on six providers ([emulator-tested](test/live/deployment/EMULATORS.md), no live account yet) | | Grading saved runs with SWE-bench or Harbor |
+| GitHub Actions (in a job you allocate) | | |
+| OpenShell isolation (experimental, no disk limits) | | |
+| Permission preflight for GitHub, AWS, Google Cloud, and Azure (tested on recorded responses) | | |
 
-<sub>This is version 0.1, so pin a commit. The cloud adapters are verified against provider emulators with pinned OpenTofu providers. Guest boot, cloud IAM, and live networking are not covered by that, so verify those in your own account. <a href="test/live/deployment/EMULATORS.md">Provider evidence</a> · <a href="modules/remote-host/README.md">Hosting setup</a> · <a href="RUNTIME_GUIDE.md#direction">Direction</a></sub>
+<sub>Runs what you ask, once. Restarts, retries, scaling, and scheduling are yours. Version 0.1, so pin a commit. <a href="RUNTIME_GUIDE.md#direction">Direction</a></sub>
 
 ## Community
 
-- **[Discord](https://discord.gg/DEGQX9RVNn)**: ask a question, show what you are building, or tell us what broke.
-- **[CONTRIBUTING.md](CONTRIBUTING.md)**: the Coding Law and the checks to run before a pull request.
-- **[SECURITY.md](SECURITY.md)**: report a vulnerability privately.
+[Discord](https://discord.gg/DEGQX9RVNn) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 ---
 
