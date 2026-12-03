@@ -1,11 +1,13 @@
 // Runs a compiled entry point inside the trusted Linux host container (linux-host/Dockerfile),
 // for Docker Desktop or Colima on macOS. The runtime then provisions the worker with the
 // same Docker daemon, exactly as on a Linux host. Usage: node scripts/linux-host.mjs <entry.js> [args]
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, sep } from 'node:path';
+// Built by npm run quickstart before this script runs, like the entry point it starts.
+import { containerEnvironment, createProgress, painter, terminalMode } from '../dist/src/terminal-style.js';
 
 const [entryPoint, ...args] = process.argv.slice(2);
 if (!entryPoint) throw Error('Usage: node scripts/linux-host.mjs <entry.js> [args]');
@@ -37,14 +39,28 @@ const image = `quickstart-linux-host:${createHash('sha256').update(readFileSync(
 const run = (command, argv, options = {}) => execFileSync(command, argv, { stdio: 'inherit', ...options });
 
 try { execFileSync('docker', ['image', 'inspect', image], { stdio: 'ignore' }); }
-catch { console.log(`Building the Linux host image ${image}. This happens on the first run only.`); run('docker', ['build', '--quiet', '--tag', image, join(projectDirectory, 'linux-host')]); }
+catch {
+  console.log(`Building the Linux host image ${image}. This happens on the first run only.`);
+  const mode = terminalMode(process.env, process.stdout);
+  const progress = createProgress({ stream: process.stdout, mode, paint: painter(mode.color) });
+  // With a live progress line the image id that --quiet prints would land in it, so only then is that output dropped.
+  const stdio = mode.live ? ['ignore', 'ignore', 'inherit'] : 'inherit';
+  const status = await progress.during('Building the image', () => new Promise(resolve => {
+    const build = spawn('docker', ['build', '--quiet', '--tag', image, join(projectDirectory, 'linux-host')], { stdio });
+    build.on('error', () => resolve(1));
+    build.on('close', code => resolve(code ?? 1));
+  }));
+  if (status !== 0) { console.error('Building the Linux host image failed.'); process.exit(1); }
+}
 
 // --mount fails on a missing source instead of creating an empty directory in Docker's VM. Fields are CSV-quoted.
 const bind = (source, target) => `type=bind,"source=${source.replaceAll('"', '""')}","target=${target.replaceAll('"', '""')}"`;
 const tmp = join(projectDirectory, '.linux-host-tmp');
 mkdirSync(tmp, { recursive: true });
 const docker = ['run', '--rm', '--network', 'host', '--cap-add', 'NET_ADMIN', '--cap-add', 'NET_RAW',
-  '--volume', '/var/run/docker.sock:/var/run/docker.sock', '--mount', bind(projectDirectory, projectDirectory), '--workdir', projectDirectory, '--env', `TMPDIR=${tmp}`];
+  '--volume', '/var/run/docker.sock:/var/run/docker.sock',
+  // The container has no terminal: it learns from here whether to style its output and show progress.
+  ...containerEnvironment(process.env, { stdout: process.stdout, stderr: process.stderr }), '--mount', bind(projectDirectory, projectDirectory), '--workdir', projectDirectory, '--env', `TMPDIR=${tmp}`];
 // Docker mounts parents before children, so a linked package that contains the project stays read-only around it.
 for (const path of linked) docker.push('--mount', `${bind(path, path)},readonly`);
 try { run('docker', [...docker, image, 'node', entryPoint, ...args]); }

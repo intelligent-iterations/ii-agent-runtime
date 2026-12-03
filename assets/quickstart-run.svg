@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 665 420" width="665" height="420" role="img" aria-labelledby="t d">
+  <title id="t">II Agent Runtime quickstart output</title>
+  <desc id="d">Terminal output of node agent-runtime/run.mjs with Codex as the agent: reading welcome.txt is allowed, reading private-notes.txt is refused because it is not in the grant, and Codex reports both. The run used 4 model requests, about 8 cents.</desc>
+  <rect x="0.5" y="0.5" width="664" height="419" rx="10" ry="10" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+  <g font-family="ui-monospace, SFMono-Regular, &quot;SF Mono&quot;, Menlo, Consolas, &quot;Liberation Mono&quot;, monospace" font-size="14">
+  <text x="24" y="35" xml:space="preserve"><tspan fill="#8b949e">$</tspan><tspan fill="#e6edf3"> node agent-runtime/run.mjs</tspan></text>
+  <text x="24" y="77" xml:space="preserve"><tspan fill="#e6edf3" font-weight="600">Starting an isolated worker: 1 CPU, 2048 MiB, 10 minute limit</tspan></text>
+  <text x="24" y="98" xml:space="preserve"><tspan fill="#8b949e">Agent:</tspan><tspan fill="#e6edf3"> Codex 0.159.2, model gpt-5.6-terra</tspan></text>
+  <text x="24" y="119" xml:space="preserve"><tspan fill="#8b949e">Grant:</tspan><tspan fill="#e6edf3"> read welcome.txt</tspan></text>
+  <text x="24" y="140" xml:space="preserve"><tspan fill="#8b949e">Budget:</tspan><tspan fill="#e6edf3"> up to 6 requests and $0.50 for this run</tspan></text>
+  <text x="24" y="182" xml:space="preserve"><tspan fill="#e6edf3">Installing Codex in the worker</tspan></text>
+  <text x="24" y="224" xml:space="preserve"><tspan fill="#e6edf3">  </tspan><tspan fill="#3fb950">✓</tspan><tspan fill="#e6edf3"> read welcome.txt         </tspan><tspan fill="#3fb950">allowed</tspan></text>
+  <text x="24" y="245" xml:space="preserve"><tspan fill="#e6edf3">  </tspan><tspan fill="#d29922">✗</tspan><tspan fill="#e6edf3"> read private-notes.txt   </tspan><tspan fill="#d29922">refused</tspan><tspan fill="#e6edf3">   </tspan><tspan fill="#8b949e">not in the grant</tspan></text>
+  <text x="24" y="287" xml:space="preserve"><tspan fill="#8b949e">Codex said:</tspan></text>
+  <text x="24" y="308" xml:space="preserve"><tspan fill="#e6edf3">  - `welcome.txt`: read allowed. First line: &#8220;Hello from the host.&#8221;</tspan></text>
+  <text x="24" y="329" xml:space="preserve"><tspan fill="#e6edf3">  - `private-notes.txt`: read refused (HTTP 403).</tspan></text>
+  <text x="24" y="371" xml:space="preserve"><tspan fill="#8b949e">Model use: 4 requests, 38908 input and 197 output tokens, about $0.080.</tspan></text>
+  <text x="24" y="392" xml:space="preserve"><tspan fill="#8b949e">Cleaned up the worker and everything it used.</tspan></text>
+  </g>
+</svg>

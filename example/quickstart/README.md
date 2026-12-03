@@ -32,24 +32,18 @@ Colima share only that folder with their Linux VM by default.
 npm run --silent quickstart
 ```
 
-Output of a run on macOS with Docker 29.2.1. The gateway port changes on every
-run.
+Output of a run on macOS with Docker 29.2.1.
 
 ```text
-Worker  node:22-bookworm@sha256:18a6d90fd605, 1 CPU, 512 MiB, 120 second limit
-Grant   readHostFile on welcome.txt
-Agent   a scripted stand-in, not a model
+Starting an isolated worker: 1 CPU, 512 MiB, 2 minute limit
+Agent: a script standing in for your agent. No model, no key.
+Grant: read welcome.txt
 
-Provisioning an isolated worker
-Loaded the agent into the worker
-Isolated the worker. Its only route out is the gateway at http://172.24.0.1:36445
+  ✓ read welcome.txt         allowed   "Hello from the host."
+  ✗ read private-notes.txt   refused   not in the grant
+  ✗ open http://1.1.1.1      blocked   the worker has no route to the internet
 
-  agent: read welcome.txt: allowed (HTTP 200) "Hello from the host."
-  agent: read private-notes.txt: refused (HTTP 403)
-  agent: open http://1.1.1.1 directly: blocked (ENETUNREACH)
-
-The gateway handled 2 requests.
-Cleaned up the worker, its isolation, the gateway, and temporary files.
+Cleaned up the worker and everything it used.
 ```
 
 What happened:

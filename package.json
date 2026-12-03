@@ -63,6 +63,7 @@
   "files": [
     "dist",
     "schemas",
+    "templates",
     "LICENSE",
     "NOTICE",
     "modules"
