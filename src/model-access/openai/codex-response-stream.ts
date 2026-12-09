@@ -1,4 +1,4 @@
-import { observeCodexUsage, type ProviderUsage } from './codex-usage.js';
+import { observeCodexUsage, type ProviderOutcome, type ProviderUsage } from './codex-usage.js';
 
 const MAX_TOKEN_COUNT_BYTES = 4_096;
 const MAX_STREAM_BYTES = 16_777_216;
@@ -32,7 +32,8 @@ function tokenCount(usagePayload: unknown): number {
 }
 
 /** Relay SSE bytes and record provider usage only after a complete stream. */
-export async function responseStream(response: Response, record: (counters: ProviderUsage) => void): Promise<Response> {
+export async function responseStream(response: Response, record: (counters: ProviderUsage) => void,
+  settle?: (outcome: ProviderOutcome | 'interrupted', counters?: ProviderUsage) => void): Promise<Response> {
   if (!response.headers.get('content-type')?.startsWith('text/event-stream') || !response.body) {
     await response.body?.cancel();
     throw Error('Invalid model stream');
@@ -49,15 +50,18 @@ export async function responseStream(response: Response, record: (counters: Prov
           controller.enqueue(chunk);
           return;
         }
-        if (observer.complete() && counters) record(counters);
+        const usage = observer.complete() ? counters : undefined;
+        if (usage) record(usage);
+        settle?.(observer.outcome() ?? 'interrupted', usage);
         controller.close();
         reader.releaseLock();
       } catch {
         await reader.cancel().catch(() => {});
+        settle?.('interrupted');
         controller.error(Error('Model stream interrupted'));
       }
     },
-    async cancel() { await reader.cancel().catch(() => {}); },
+    async cancel() { try { await reader.cancel(); } catch { /* The provider stream may already be closed. */ } finally { settle?.('interrupted'); } },
   });
   return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-store' } });
 }

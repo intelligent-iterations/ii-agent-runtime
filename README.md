@@ -10,7 +10,7 @@
 [![Node.js: >=22.16](https://img.shields.io/badge/Node.js-%3E%3D22.16-339933?logo=nodedotjs&logoColor=white)](package.json)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/intelligent-iterations/ii-agent-runtime/badge)](https://scorecard.dev/viewer/?uri=github.com/intelligent-iterations/ii-agent-runtime)
-[![Discord: join the community](https://img.shields.io/badge/Discord-join%20the%20community-5865F2?logo=discord&logoColor=white)](https://discord.gg/DEGQX9RVNn)
+[![Slack: join the community](https://img.shields.io/badge/Slack-join%20the%20community-4A154B?logo=slack&logoColor=white)](https://join.slack.com/t/intelligentit-edj1226/shared_invite/zt-4js1aoysi-o5J8vT6IMdV23p2yQ4VRdA)
 
 [Why](#why-this-exists) · [Features](#features) · [Quickstart](#quickstart) · [Examples](#examples) · [What works today](#what-works-today) · [SDK guide](RUNTIME_GUIDE.md) · [Website](https://agentruntime.ca)
 
@@ -67,6 +67,7 @@ node agent-runtime/run.mjs
 Edit `agent-runtime/runtime.mjs` to change what the agent runs and can reach.
 
 - **No key?** `npx ii-agent-runtime init` runs the same starter with a scripted agent.
+- **Run telemetry.** The Codex starter records tool and subagent activity and can send OpenTelemetry traces, metrics, and logs to a collector. [Configure Codex starter telemetry](RUNTIME_GUIDE.md#codex-starter-telemetry).
 - **An example app:** [Software Factory](example/software-factory/README.md) turns a GitHub issue into a pull request.
 
 <details>
@@ -209,7 +210,7 @@ flowchart TB
 
 ## Community
 
-[Discord](https://discord.gg/DEGQX9RVNn) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+[Slack](https://join.slack.com/t/intelligentit-edj1226/shared_invite/zt-4js1aoysi-o5J8vT6IMdV23p2yQ4VRdA) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 ---
 

@@ -79,8 +79,9 @@ test('init rejects an extra argument and a path that is a file', () => {
 });
 
 const codexStarterFiles = ['host-files/private-notes.txt', 'host-files/welcome.txt', 'linux-host/Dockerfile', 'read-host-file-tool.mjs',
-  'run.mjs', 'runtime.mjs', 'support/linux-host.mjs', 'support/terminal-style.mjs', 'support/tool-gateway.mjs', 'support/worker-run.mjs',
-  'worker/agent.mjs', 'worker/mcp.mjs', 'worker/package-lock.json', 'worker/package.json'];
+  'run.mjs', 'runtime.mjs', 'support/linux-host.mjs', 'support/starter-telemetry.mjs', 'support/terminal-style.mjs',
+  'support/tool-gateway.mjs', 'support/worker-run.mjs', 'telemetry.mjs',
+  'worker/activity.mjs', 'worker/agent.mjs', 'worker/mcp.mjs', 'worker/package-lock.json', 'worker/package.json', 'worker/thread-activity.mjs'];
 
 test('init --harness codex writes the Codex starter and prints what it wrote and how to run it', () => {
   const result = init('--harness', 'codex', 'with-codex');
@@ -89,6 +90,7 @@ test('init --harness codex writes the Codex starter and prints what it wrote and
   assert.equal(result.stdout, `Created with-codex/
 
   runtime.mjs               the worker, Codex, the task, grant, and budget
+  telemetry.mjs             shows recorded runs and exports OpenTelemetry data
   read-host-file-tool.mjs   the tool the agent may call
   worker/                   what runs in the worker: Codex and the tool bridge
   host-files/               two files on the host; the grant covers one

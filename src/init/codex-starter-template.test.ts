@@ -63,17 +63,18 @@ test('the starter launches Codex with the example\'s gateway provider, tool brid
   assert.deepEqual(lines(template('worker/agent.mjs'), /^'model_providers\.gateway\./), lines(logging('worker/run.mjs'), /^'model_providers\.gateway\./));
   assert.deepEqual(lines(template('worker/agent.mjs'), /^web_search|^model_provider:/), lines(logging('worker/run.mjs'), /^web_search|^model_provider:/));
   const flags = (source: string) => source.match(/const args = \[([\s\S]*?)\];/)?.[1]?.replace(/\s+/g, ' ').replace('input.model', 'model');
-  assert.ok(flags(template('worker/agent.mjs'))?.includes('--sandbox'));
-  assert.equal(flags(template('worker/agent.mjs')), flags(logging('worker/run.mjs')));
+  const defaultFlags = flags(template('worker/agent.mjs'))?.replace("captureActivity ? '--json' : '--ephemeral'", "'--ephemeral'");
+  assert.equal(defaultFlags, flags(logging('worker/run.mjs')));
   assert.equal(template('worker/mcp.mjs'), logging('worker/mcp.mjs').replace("'cloud-logging'", "'host-files'"));
   assert.match(template('worker/agent.mjs'), /'mcp_servers\.host_files\.env_vars': \['AGENT_GATEWAY_URL', 'AGENT_GATEWAY_TOKEN'\]/);
 });
 
-test('the starter host files, tool and macOS launcher match the stand-in starter, and the launcher adds only the key by name', () => {
+test('the starter host files and tool match the stand-in, and the macOS launcher keeps secrets out of its arguments', () => {
   for (const file of ['host-files/welcome.txt', 'host-files/private-notes.txt', 'read-host-file-tool.mjs']) assert.equal(template(file), standIn(file), file);
-  const added = template('support/linux-host.mjs').split('\n').filter(line => !standIn('support/linux-host.mjs').split('\n').includes(line));
-  assert.deepEqual(added.map(line => line.trim()).filter(line => !line.startsWith('//')),
-    ["'--workdir', starterDirectory, '--env', `TMPDIR=${temporaryDirectory}`,", "'--env', 'OPENAI_API_KEY', image, 'node', entryPoint];"]);
+  const launcher = template('support/linux-host.mjs');
+  assert.match(launcher, /'--env', 'OPENAI_API_KEY', image, 'node', entryPoint/);
+  assert.match(launcher, /\.\.\.historyMountArguments\(\)/);
+  assert.doesNotMatch(launcher, /process\.env\.OPENAI_API_KEY|OTEL_EXPORTER_OTLP_HEADERS/);
 });
 
 test('the starter prints the stand-in starter\'s header and closing lines, with its own Agent and Budget lines', () => {

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { exportRunOtlp, listRunHistory, otlpSignals, readRunHistory } from '../public-api/telemetry.js';
 
 // Runs the Codex starter's own host-side code (templates/codex/support) against a fake OpenAI endpoint, the way
 // codex-model-gateway.test.ts does: the model gateway's `fetch` is replaced, nothing else. The worker is a stand-in for the
@@ -92,7 +93,7 @@ test('the Codex starter run: the key goes only upstream, the worker never receiv
 
   // The worker's inputs: its resources, the files loaded into it, the install commands, and the run command, arguments and input.
   assert.deepEqual(record.setup, ['npm ci --no-audit --no-fund']);
-  assert.deepEqual(record.loaded.map(file => file.path.slice(file.path.lastIndexOf('/') + 1)).sort(), ['agent.mjs', 'mcp.mjs', 'package-lock.json', 'package.json']);
+  assert.deepEqual(record.loaded.map(file => file.path.slice(file.path.lastIndexOf('/') + 1)).sort(), ['activity.mjs', 'agent.mjs', 'mcp.mjs', 'package-lock.json', 'package.json', 'thread-activity.mjs']);
   const workerInputs = [JSON.stringify(record.resources), JSON.stringify(record.run), record.setup.join('\n'), ...record.loaded.map(file => file.text)];
   for (const text of workerInputs) assert.ok(!text.includes(SYNTHETIC_KEY) && !text.includes('OPENAI_API_KEY=') && !/\bsk-[A-Za-z0-9-]{8,}/.test(text));
   assert.deepEqual(Object.keys(JSON.parse(record.run!.input)).sort(), ['endpoint', 'model', 'task', 'timeoutMs', 'token', 'version']);
@@ -210,6 +211,7 @@ function runAgentWith(codexScript: string | undefined, input: Record<string, unk
     if (codexScript !== undefined) writeFileSync(join(binaryDirectory, 'codex'), `#!/bin/sh\n${codexScript}\n`, { mode: 0o755 });
     const source = agentSource.replaceAll('/workspace/repository', join(directory, 'repository')).replaceAll('/workspace/user', join(directory, 'user'));
     writeFileSync(join(directory, 'agent.mjs'), source);
+    for (const file of ['activity.mjs', 'thread-activity.mjs']) writeFileSync(join(directory, file), readFileSync(join(templates, 'worker', file)));
     return spawnSync(process.execPath, [join(directory, 'agent.mjs')], { encoding: 'utf8', timeout: 30_000, input: JSON.stringify({
       endpoint: 'http://127.0.0.1:1', token: GATEWAY_TOKEN, version: '0.159.2', model: 'm', task: 'do it', timeoutMs: 20_000, ...input }) });
   } finally { rmSync(directory, { recursive: true, force: true }); }
@@ -217,7 +219,14 @@ function runAgentWith(codexScript: string | undefined, input: Record<string, unk
 const versionThen = (rest: string) => `if [ "$1" = "--version" ]; then echo "codex-cli 0.159.2"; exit 0; fi\n${rest}`;
 
 test('the Codex launcher prints Codex\'s final message on success', () => {
-  const result = runAgentWith(versionThen('cat > /dev/null; echo "  Done."; echo "Second line." '));
+  const result = runAgentWith(versionThen(`case " $* " in
+  *" --json "*) exit 3 ;;
+  *" --ephemeral "*) ;;
+  *) exit 4 ;;
+esac
+cat > /dev/null
+echo "  Done."
+echo "Second line."`));
   assert.equal(result.status, 0);
   assert.equal(result.stdout, 'Done.\nSecond line.\n');
 });
@@ -243,4 +252,127 @@ test('the Codex launcher says when Codex has the wrong version, cannot start, or
   const slow = runAgentWith(versionThen('sleep 10'), { timeoutMs: 1_000 });
   assert.equal(slow.status, 0);
   assert.match(slow.stdout, /^ {2}! Codex did not finish within 1 seconds\n/);
+});
+
+test('the worker reports subagent lineage and tool metadata without collecting content', () => {
+  const payload = [
+    { type: 'thread.started', thread_id: 'parent-1' },
+    { type: 'item.completed', item: { id: 'item_0', type: 'collab_tool_call', tool: 'spawn_agent',
+      sender_thread_id: 'parent-1', receiver_thread_ids: ['child-1'], prompt: 'private-spawn-prompt',
+      agents_states: { 'child-1': { status: 'running', message: 'private-agent-message' } }, status: 'completed' } },
+    { type: 'item.completed', item: { id: 'item_1', type: 'mcp_tool_call', server: 'host_files', tool: 'readHostFile',
+      arguments: { path: 'private-tool-argument' }, result: { content: 'private-tool-result' }, status: 'completed' } },
+    { type: 'item.completed', item: { id: 'item_2', type: 'agent_message', text: 'Done.' } },
+    { type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5 } },
+  ].map(event => JSON.stringify(event)).join('\n');
+  const rollout = [
+    { type: 'session_meta', payload: { id: 'child-1', source: { subagent: { thread_spawn: { parent_thread_id: 'parent-1', depth: 1, agent_role: 'explorer' } } } } },
+    { type: 'event_msg', payload: { type: 'task_started' } },
+    { type: 'response_item', payload: { type: 'function_call', call_id: 'child-call', name: 'readHostFile', arguments: 'private-child-argument' } },
+    { type: 'response_item', payload: { type: 'function_call_output', call_id: 'child-call', output: 'private-child-result' } },
+    { type: 'event_msg', payload: { type: 'item_completed', item: { type: 'McpToolCall', id: 'child-call', tool: 'readHostFile', status: 'completed', result: 'private-mcp-result' } } },
+    { type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 8, output_tokens: 4 } } } },
+    { type: 'event_msg', payload: { type: 'task_complete', last_agent_message: 'private-child-message' } },
+  ].map((event, index) => JSON.stringify({ ...event, timestamp: `2026-12-03T12:00:0${index}.000Z` })).join('\n');
+  const script = `case " $* " in
+  *" --ephemeral "*) exit 3 ;;
+  *" --json "*) ;;
+  *) exit 4 ;;
+esac
+cat > /dev/null
+cat <<'EVENTS'
+${payload}
+EVENTS`;
+  const noRollout = runAgentWith(versionThen(script), { captureActivity: true });
+  assert.equal(JSON.parse(noRollout.stdout).activity.partial, true);
+  const result = runAgentWith(versionThen(`mkdir -p "$CODEX_HOME/sessions/test"\ncat > "$CODEX_HOME/sessions/test/rollout-child.jsonl" <<'ROLLOUT'\n${rollout}\nROLLOUT\n${script}`), { captureActivity: true });
+  assert.equal(result.status, 0);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.output, 'Done.');
+  assert.equal(report.activity.partial, false);
+  assert.deepEqual(report.activity.events[1].receivers, ['child-1']);
+  assert.deepEqual(report.activity.events[1].states, [['child-1', 'running']]);
+  assert.equal(report.activity.events[2].tool, 'readHostFile');
+  assert.deepEqual(report.activity.events.find((event: { type: string }) => event.type === 'turn.completed').usage, { input_tokens: 10, output_tokens: 5 });
+  const child = report.activity.events.filter((event: { threadId?: string }) => event.threadId === 'child-1');
+  assert.equal(child[0].parentThreadId, 'parent-1');
+  assert.equal(child[0].role, 'explorer');
+  assert.equal(child[2].tool, 'readHostFile');
+  assert.equal(child[3].callId, 'child-call');
+  assert.equal(child[4].status, 'completed');
+  assert.deepEqual(child[5].usage, { input_tokens: 8, output_tokens: 4 });
+  assert.ok(!result.stdout.includes('private-'));
+});
+
+test('run history retains gateway decisions and Codex child activity under one run ID', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'codex-run-history-'));
+  try {
+    const { runtime } = await load('runtime.mjs');
+    const { beginStarterRunJournal, codexOtlpContext } = await load('support/starter-telemetry.mjs');
+    const { runCodexStarter } = await load('support/worker-run.mjs');
+    const history = beginStarterRunJournal(runtime, { directory });
+    assert.ok(history);
+    assert.deepEqual(listRunHistory(directory).runs.map((run: { status: string }) => run.status), ['started']);
+    const workerRecord: WorkerRecord = { loaded: [], setup: [], httpStatuses: [], run: undefined, resources: undefined };
+    await runCodexStarter({
+      runtime, history, report: () => {}, modelFetch: fakeOpenAi([]),
+      dockerTarget: fakeWorkerTarget(workerRecord, async (input, statuses) => {
+        await actLikeCodex(input, statuses);
+        return JSON.stringify({ output: 'Done.', activity: { partial: false, events: [{
+          type: 'item.completed', kind: 'collab_tool_call', id: 'item_1', tool: 'spawn_agent',
+          sender: 'parent-1', receivers: ['child-1'], states: [['child-1', 'completed']], prompt: 'never-retain-me',
+        }] } });
+      }),
+    });
+    history.finish('succeeded');
+    const record = readRunHistory(history.runId, directory);
+    assert.ok(record);
+    const { run, events } = record;
+    assert.equal(run.status, 'succeeded');
+    assert.ok(run.finishedAt);
+    const decisions = events.filter(event => event.type === 'tool.completed').map(event => event.data.verdict);
+    assert.deepEqual(decisions, ['allowed', 'refused', 'failed']);
+    assert.equal(events.filter(event => event.type === 'tool.started').length, 3);
+    assert.equal(events.find(event => event.source === 'codex')?.data.sender, 'parent-1');
+    assert.ok(events.some(event => event.type === 'model.usage'));
+    assert.deepEqual(events.find(event => event.type === 'model.request.completed')?.data.usage,
+      { inputTokens: 12_000, outputTokens: 150, cachedInputTokens: 0, reasoningTokens: 0 });
+    assert.ok(events.some(event => event.type === 'cleanup.completed'));
+    const exportLogs = otlpSignals.logs(record, codexOtlpContext).resourceLogs[0]!.scopeLogs[0]!.logRecords;
+    assert.equal(new Set(exportLogs.map((log: { traceId: string }) => log.traceId)).size, 1);
+    assert.ok(exportLogs.some((log: { eventName: string }) => log.eventName === 'gateway.tool.completed'));
+    const spans = otlpSignals.traces(record, codexOtlpContext).resourceSpans[0]!.scopeSpans[0]!.spans;
+    const modelSpan = spans.find(span => span.name.startsWith('chat '));
+    const modelLog = exportLogs.find((log: { eventName: string }) => log.eventName === 'gateway.model.request.completed');
+    assert.ok(modelSpan && modelLog);
+    assert.equal(modelSpan.spanId, modelLog.spanId);
+    assert.equal(modelSpan.parentSpanId, spans[0]!.spanId);
+    assert.equal(spans.filter(span => span.status.code === 2).length, 2);
+    const metrics = otlpSignals.metrics(record, codexOtlpContext).resourceMetrics[0]!.scopeMetrics[0]!.metrics;
+    assert.equal(metrics.find(metric => metric.name === 'gen_ai.client.token.usage')?.histogram.dataPoints[0]?.sum, 12_000);
+    const destinations: string[] = [];
+    const warnings: string[] = [];
+    await exportRunOtlp(record, codexOtlpContext, {
+      env: {
+        OTEL_EXPORTER_OTLP_ENDPOINT: 'http://localhost:4318/otel',
+        OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: 'http://localhost:4318/custom-logs',
+        OTEL_EXPORTER_OTLP_HEADERS: 'Authorization=Bearer%20synthetic-collector-key',
+      },
+      warn: (signal: string) => warnings.push(signal),
+      request: async (url: URL, init: RequestInit) => {
+        destinations.push(url.pathname);
+        assert.equal(new Headers(init.headers).get('Authorization'), 'Bearer synthetic-collector-key');
+        assert.ok(!String(init.body).includes(SYNTHETIC_KEY));
+        return url.pathname === '/custom-logs'
+          ? Response.json({ partialSuccess: { rejectedLogRecords: '1' } }) : Response.json({});
+      },
+    });
+    assert.deepEqual(destinations.sort(), ['/custom-logs', '/otel/v1/metrics', '/otel/v1/traces']);
+    assert.deepEqual(warnings, ['logs']);
+    assert.equal(readRunHistory('../runtime.json', directory), undefined);
+    assert.ok(!JSON.stringify({ run, events, exportLogs }).includes('never-retain-me'));
+    assert.ok(!JSON.stringify({ run, events, exportLogs }).includes(SYNTHETIC_KEY));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

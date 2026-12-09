@@ -4,9 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dockerTofuTarget, executionServices } from '@intelligent-iterations/ii-agent-runtime/pipeline';
 import { startToolGateway } from './tool-gateway.mjs';
+import { sanitizeActivity } from '../worker/activity.mjs';
 
 const workerDirectory = join(import.meta.dirname, '..', 'worker');
-const WORKER_FILES = ['package.json', 'package-lock.json', 'agent.mjs', 'mcp.mjs'];
+const WORKER_FILES = ['package.json', 'package-lock.json', 'agent.mjs', 'mcp.mjs', 'activity.mjs', 'thread-activity.mjs'];
+const UNEXPECTED_OUTCOME = 'The run did not go as expected: see the lines marked !';
+const SETUP_LOG = '/workspace/user/agent-runtime-setup.log';
 const noProgress = { during: (_label, step) => step() };
 const defaultDockerTarget = parentDirectory =>
   dockerTofuTarget({ parent: parentDirectory, executablePath: process.env.PATH, services: executionServices });
@@ -17,13 +20,32 @@ const defaultDockerTarget = parentDirectory =>
  * `dockerTarget` and `modelFetch` default to Docker and the network; tests replace them.
  * `progress` shows nothing unless run.mjs passes a live progress line for a terminal.
  */
-export async function runCodexStarter({ runtime, report, progress = noProgress, dockerTarget = defaultDockerTarget, modelFetch }) {
+export async function runCodexStarter({ runtime, report, progress = noProgress, dockerTarget = defaultDockerTarget, modelFetch, history }) {
   assertCodexVersion(runtime.harness.version);
   const acquired = { parentDirectory: mkdtempSync(join(tmpdir(), 'codex-starter-')) };
   try {
-    await executeAgent(acquired, { runtime, report, progress, dockerTarget, modelFetch });
+    await executeAgent(acquired, { runtime, report, progress, dockerTarget, modelFetch, history });
   } finally {
-    await release(acquired, report);
+    try {
+      await release(acquired, report);
+      history?.record('supervisor', 'cleanup.completed');
+    } catch (error) {
+      history?.record('supervisor', 'cleanup.failed');
+      throw error;
+    } finally {
+      if (history) recordGatewayUsage(acquired, history);
+    }
+  }
+}
+
+function recordGatewayUsage(acquired, history) {
+  try {
+    const usage = acquired.model?.snapshot();
+    if (usage) history.record('gateway', 'model.usage', usage);
+    const transfer = acquired.gateway?.snapshot();
+    if (transfer) history.record('gateway', 'gateway.usage', transfer);
+  } catch {
+    history.record('supervisor', 'usage.unavailable');
   }
 }
 
@@ -41,21 +63,42 @@ function stageWorkerSource(parentDirectory) {
   return sourceDirectory;
 }
 
-async function executeAgent(acquired, { runtime, report, progress, dockerTarget, modelFetch }) {
+async function executeAgent(acquired, { runtime, report, progress, dockerTarget, modelFetch, history }) {
   const signal = new AbortController().signal;
   const deadlineMs = Date.now() + runtime.worker.timeoutSeconds * 1_000;
+  const worker = await prepareWorker(acquired, { runtime, report, progress, dockerTarget, history, signal, deadlineMs });
+  const { gateway, toolCalls, modelRefusals } = await connectGateway(acquired, { runtime, modelFetch, history, signal, deadlineMs });
+
+  // Leave time for Codex to report a timeout before the worker is stopped.
+  const input = { endpoint: gateway.endpoint, token: gateway.token, version: runtime.harness.version, model: runtime.harness.model,
+    task: runtime.task, timeoutMs: Math.max(1_000, deadlineMs - Date.now() - 15_000), ...(history ? { captureActivity: true } : {}) };
+  history?.record('supervisor', 'agent.started');
+  const agent = await runAgent(worker, { input, deadlineMs, signal, progress, history });
+  history?.record('supervisor', agent.problem ? 'agent.failed' : 'agent.completed');
+  reportOutcome(report, { toolCalls, agent, model: acquired.model, budget: runtime.budget, modelRefusals });
+  if (agent.problem) throw Error(UNEXPECTED_OUTCOME);
+}
+
+async function prepareWorker(acquired, { runtime, report, progress, dockerTarget, history, signal, deadlineMs }) {
   acquired.target = dockerTarget(acquired.parentDirectory);
   const worker = await step('Could not start the worker', () => progress.during('Starting the worker', () => acquired.target.provision({
     ...runtime.worker,
     configurationDigest: `sha256:${createHash('sha256').update(JSON.stringify(runtime)).digest('hex')}`,
   }, { signal, deadlineMs })));
+  history?.record('supervisor', 'worker.provisioned');
   await step('Could not load Codex into the worker', () => worker.load(stageWorkerSource(acquired.parentDirectory)));
   report('Installing Codex in the worker');
   await installCodex(worker, { signal, report, progress });
   report('');
   acquired.isolation = await step('Could not isolate the worker', () => worker.isolate());
+  history?.record('supervisor', 'worker.isolated');
+  return worker;
+}
+
+async function connectGateway(acquired, { runtime, modelFetch, history, signal, deadlineMs }) {
   acquired.model = executionServices.codexModelGateway({
     model: runtime.harness.model, apiKey: () => process.env.OPENAI_API_KEY, signal, limits: runtime.budget,
+    ...(history ? { observe: (phase, data) => history.record('gateway', `model.request.${phase}`, data) } : {}),
     ...(modelFetch ? { fetch: modelFetch } : {}),
   });
   // The gateway answers a refused model request with a bare 502. Keep its reason here, on the trusted side, to print it.
@@ -64,23 +107,16 @@ async function executeAgent(acquired, { runtime, report, progress, dockerTarget,
   recordedModel.respond = async request => {
     try { return await acquired.model.respond(request); } catch (error) {
       modelRefusals.push(error instanceof Error && error.message ? error.message : 'unknown reason');
+      history?.record('gateway', 'model.refused');
       throw error;
     }
   };
   const { gateway, toolCalls } = await step('Could not open the gateway', () =>
-    startToolGateway({ runtime, address: acquired.isolation.address, deadlineMs, signal, model: recordedModel }));
+    startToolGateway({ runtime, address: acquired.isolation.address, deadlineMs, signal, model: recordedModel, history }));
   acquired.gateway = gateway;
   await step('Could not connect the worker to the gateway', () => acquired.isolation.connect(gateway.port));
-  // The agent gets a little less time than the worker run, so it can report that Codex timed out instead of being killed.
-  const input = { endpoint: gateway.endpoint, token: gateway.token, version: runtime.harness.version, model: runtime.harness.model,
-    task: runtime.task, timeoutMs: Math.max(1_000, deadlineMs - Date.now() - 15_000) };
-  const agent = await runAgent(worker, { input, deadlineMs, signal, progress });
-  reportOutcome(report, { toolCalls, agent, model: acquired.model, budget: runtime.budget, modelRefusals });
-  if (agent.problem) throw Error(UNEXPECTED_OUTCOME);
+  return { gateway, toolCalls, modelRefusals };
 }
-
-const UNEXPECTED_OUTCOME = 'The run did not go as expected: see the lines marked !';
-const SETUP_LOG = '/workspace/user/agent-runtime-setup.log';
 
 /** Runs one phase and says which phase failed. The runtime's own errors, such as "Process failed", name no step. */
 async function step(description, action) {
@@ -103,17 +139,33 @@ async function installCodex(worker, { signal, report, progress }) {
 }
 
 /** Returns Codex's final message, or the reason the run failed, with whatever the agent reported about it. */
-async function runAgent(worker, { input, deadlineMs, signal, progress }) {
+async function runAgent(worker, { input, deadlineMs, signal, progress, history }) {
   let output;
   try {
     output = await progress.during('Running Codex', () => worker.run({ command: 'node', args: ['/workspace/repository/agent.mjs'], input: JSON.stringify(input),
       timeoutMs: Math.max(1, deadlineMs - Date.now()), maxOutputBytes: 1_048_576, signal }));
   } catch (error) {
     // The runtime discards the process's output when it exits non-zero or is stopped, so only its reason is known.
+    history?.record('codex', 'capture.incomplete');
     return { problem: `  ! Codex could not be run in the worker: ${error instanceof Error ? error.message : String(error)}` };
   }
+  if (history) output = recordCodexActivity(output, history, input.token);
   // The agent starts a failure report with "  !"; Codex's own message never does.
   return output.startsWith('  !') ? { problem: output.trimEnd() } : { message: output };
+}
+
+function recordCodexActivity(raw, history, gatewayToken) {
+  let response;
+  try { response = JSON.parse(raw); } catch {}
+  const output = typeof response?.output === 'string' ? response.output : '  ! Codex returned an invalid activity report.';
+  const activity = sanitizeActivity(response?.activity);
+  let partial = !response?.activity || activity.partial;
+  for (const event of activity.events) {
+    if (gatewayToken && JSON.stringify(event).includes(gatewayToken)) partial = true;
+    else history.record('codex', event.type, event);
+  }
+  if (partial) history.record('codex', 'capture.incomplete');
+  return output;
 }
 
 function withoutSecrets(text) {

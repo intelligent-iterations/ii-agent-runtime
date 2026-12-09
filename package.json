@@ -44,6 +44,10 @@
       "types": "./dist/public-api/runtime.d.ts",
       "import": "./dist/public-api/runtime.js"
     },
+    "./telemetry": {
+      "types": "./dist/public-api/telemetry.d.ts",
+      "import": "./dist/public-api/telemetry.js"
+    },
     "./schemas/runtime-configuration.json": "./schemas/runtime-configuration.json",
     "./pipeline": {
       "types": "./dist/public-api/pipeline.d.ts",
