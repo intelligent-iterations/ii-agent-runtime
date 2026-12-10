@@ -30,6 +30,7 @@ const STARTER_ENTRIES: Readonly<Record<StarterHarness, StarterEntries>> = {
   ],
   codex: [
     ['runtime.mjs', 'the worker, Codex, the task, grant, and budget'],
+    ['telemetry.mjs', 'shows recorded runs and exports OpenTelemetry data'],
     SHARED_ENTRIES.tool,
     ['worker/', 'what runs in the worker: Codex and the tool bridge'],
     SHARED_ENTRIES.hostFiles, SHARED_ENTRIES.run, SHARED_ENTRIES.linuxHost, SHARED_ENTRIES.support,

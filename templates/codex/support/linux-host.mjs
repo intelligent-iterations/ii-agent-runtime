@@ -2,26 +2,29 @@
 // Colima on macOS. The runtime then provisions the worker with the same Docker daemon, exactly as on a Linux host.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, sep } from 'node:path';
+import { ensureRunJournalDirectory } from '@intelligent-iterations/ii-agent-runtime/telemetry';
 import { containerEnvironment, createProgress, painter, terminalMode } from './terminal-style.mjs';
+import { starterRunDirectory } from './starter-telemetry.mjs';
 
 const RUNTIME_PACKAGE = '@intelligent-iterations/ii-agent-runtime';
 const starterDirectory = realpathSync(join(import.meta.dirname, '..'));
 
 /** Runs `entryPoint` in the container and returns its exit status. */
-export async function runInLinuxHost(entryPoint) {
+export async function runInLinuxHost(entryPoint, runId) {
   const installDirectory = checkedSharedDirectory(findInstallDirectory(), 'The directory holding node_modules');
   const image = await ensureImage();
-  const temporaryDirectory = join(starterDirectory, '.linux-host-tmp');
-  mkdirSync(temporaryDirectory, { recursive: true });
+  const temporaryDirectory = mkdtempSync(join(starterDirectory, '.linux-host-tmp-'));
   // Docker mounts parents before children: the install directory stays read-only around the temporary directory.
   const dockerArguments = ['run', '--rm', '--network', 'host', '--cap-add', 'NET_ADMIN', '--cap-add', 'NET_RAW',
     '--volume', '/var/run/docker.sock:/var/run/docker.sock',
     // The container has no terminal: it learns from here whether to style its output and show progress.
     ...containerEnvironment(process.env, { stdout: process.stdout, stderr: process.stderr }),
     '--mount', `${bind(installDirectory)},readonly`, '--mount', bind(temporaryDirectory),
+    ...historyMountArguments(),
+    '--env', `II_RUNTIME_HOST_RUN_ID=${runId}`,
     '--workdir', starterDirectory, '--env', `TMPDIR=${temporaryDirectory}`,
     // The key is passed by name only, so its value never appears in a command line. It reaches this trusted container
     // and its gateway; the worker is started with an explicit environment that does not include it.
@@ -30,6 +33,20 @@ export async function runInLinuxHost(entryPoint) {
     return spawnSync('docker', dockerArguments, { stdio: 'inherit' }).status ?? 1;
   } finally {
     rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
+}
+
+function historyMountArguments() {
+  const disabled = ['--env', 'II_RUNTIME_HISTORY_DISABLED=1'];
+  if (process.env.II_RUNTIME_HISTORY_DISABLED === '1') return disabled;
+  try {
+    const directory = starterRunDirectory();
+    ensureRunJournalDirectory(directory);
+    const shared = checkedSharedDirectory(directory, 'The local run history directory');
+    return ['--mount', bind(shared), '--env', `II_RUNTIME_HISTORY_DIR=${shared}`];
+  } catch {
+    process.emitWarning('Could not mount local run history.', { code: 'RUN_HISTORY_WRITE_FAILED' });
+    return disabled;
   }
 }
 

@@ -38,6 +38,7 @@ points to the missing field. Restore a whole number from 1 to 120.
 | Import | Use it for |
 | --- | --- |
 | `/runtime` | Compile configuration and execution inputs, reserve a run, define grants, analyze invokers, and record telemetry. |
+| `/telemetry` | Record and inspect run journals, build OTLP payloads, and export them to a collector. |
 | `/pipeline` | Project worker resources, choose an execution target, and provision and run a worker. |
 | `/deployment` | Compile, validate, plan, and apply execution-host infrastructure. |
 | `/tools` | Use provider tools, permission evidence adapters, and the worker gateway. |
@@ -150,6 +151,58 @@ worker gateway snapshot getters to `observeModel` and `observeGateway` to add
 selected usage counters. The record contains run metadata and counters. Store
 retained task inputs and outputs under your application's own retention policy.
 
+SDK callers can use `/telemetry` for event-level capture. The SDK owns the
+journal, OTLP projections, and HTTP export. Callers supply a journal directory,
+safe event metadata, and the harness and model provider names for OTLP.
+
+### Codex starter telemetry
+
+The Codex starter uses the SDK's `/telemetry` entry point. It sets the local
+journal path and translates the events the Codex worker provides.
+
+Each Codex starter run records supervisor events, gateway tool outcomes and
+model calls, and the parent and child tool metadata Codex exposes. Child thread
+records include lineage, turns and token totals when Codex provides them. The
+gateway is the source of record for tool decisions and billed usage. Codex
+events originate inside the worker and provide diagnostic context.
+
+The journal is private to the launching user and defaults to
+`~/.local/state/ii-agent-runtime/`, grouped by starter directory. Set
+`II_RUNTIME_HISTORY_DIR` to a private directory to move it or set
+`II_RUNTIME_HISTORY_DISABLED=1` to disable capture and export for new runs.
+Inspect it without starting a worker or making a network request.
+
+```sh
+node agent-runtime/telemetry.mjs list
+node agent-runtime/telemetry.mjs show <run-id>
+node agent-runtime/telemetry.mjs otlp <run-id> traces
+```
+
+`otlp` also takes `metrics` or `logs`. Set an endpoint in the trusted launch
+environment to send all three signals at the end of each run.
+
+```sh
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+export OTEL_EXPORTER_OTLP_PROTOCOL=http/json
+node agent-runtime/run.mjs
+```
+
+The launcher appends `/v1/traces`, `/v1/metrics`, and `/v1/logs` to the base URL.
+The per-signal `OTEL_EXPORTER_OTLP_{TRACES,METRICS,LOGS}_ENDPOINT` values accept
+full URLs. `OTEL_EXPORTER_OTLP_HEADERS` accepts comma-separated `key=value` pairs
+with percent-encoded values. `OTEL_EXPORTER_OTLP_TIMEOUT` defaults to 10,000 ms
+and accepts 1 to 60,000 ms. Both settings support per-signal overrides. Keep
+collector credentials in the trusted launch environment. Export supports
+[OTLP/HTTP JSON](https://opentelemetry.io/docs/specs/otlp/#json-protobuf-encoding),
+including the OpenTelemetry Collector and the bearer-authenticated
+[ii-agent-telemetry collector](https://github.com/intelligent-iterations/ii-agent-telemetry).
+
+Collector failures leave the run result and local journal available. Capture
+flags interrupted or truncated harness activity. The journal excludes raw
+prompts, reasoning, commands, tool arguments and results, and credentials. For
+the starter's host-file tool, it records requested paths that match the tool's
+input pattern. Unrecorded historical events cannot be recovered.
+
 ## Compile a host declaration with the CLI
 
 The `ii-agent-runtime compile` command takes an execution-host declaration.
@@ -198,7 +251,7 @@ capabilities and live-provider checks are under [test/](test).
 | [src/admission](src/admission) | Run reservations and spending limits. |
 | [src/gateway](src/gateway) | Mediation of worker requests. |
 | [src/model-access](src/model-access) | Model sessions, budgets, and the OpenAI adapter. |
-| [src/telemetry](src/telemetry) | Host-side run records and JSONL output. |
+| [src/telemetry](src/telemetry) | Host-side run journals, JSONL summaries, and OTLP export. |
 | [src/public-api](src/public-api) | Package entry points. |
 
 ## Direction

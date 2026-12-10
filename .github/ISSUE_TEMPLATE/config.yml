@@ -1,7 +1,7 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Discord
-    url: https://discord.gg/DEGQX9RVNn
+  - name: Slack
+    url: https://join.slack.com/t/intelligentit-edj1226/shared_invite/zt-4js1aoysi-o5J8vT6IMdV23p2yQ4VRdA
     about: Ask questions and discuss ideas with the community.
   - name: Report a security issue
     url: https://github.com/intelligent-iterations/ii-agent-runtime/security/advisories/new
