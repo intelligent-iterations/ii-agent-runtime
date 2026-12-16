@@ -51,7 +51,7 @@ test('AWS collector feeds automatically discovered role authority into preflight
       default: throw Error('Unexpected AWS read');
     }
   } });
-  const inspect = () => preflightTools(session, { signal: input.signal, inspectors: [awsPermissionPreflight(collector)] });
+  const inspect = () => preflightTools(session, { record: false, signal: input.signal, inspectors: [awsPermissionPreflight(collector)] });
   const report = await inspect();
   const check = report.checks.find(item => item.id === 'aws.lambda-code-role')!;
   assert.equal(check.status, 'finding');

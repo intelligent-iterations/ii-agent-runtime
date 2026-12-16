@@ -5,11 +5,14 @@ import { type GitHubEvidenceCollector } from './github/workflow-evidence.js';
 import { type WorkflowIdentityAssessors } from './github/workflow-authority.js';
 import { awsPermissionPreflight, azurePermissionPreflight, gcpPermissionPreflight, type AuthorityInventory } from './provider-inspectors.js';
 import type { PreflightInput } from './tool-preflight.js';
+import type { RunContextRecorder } from '../telemetry/run-context.js';
 
 /** The shipped provider rules are selected automatically; developers do not author security checklists. */
 export async function prepareTools(
   options: Parameters<typeof createToolSession>[0],
   preflight: {
+    /** Where the report and the admission decision are recorded, as in `preflightTools`. `false` records nothing. */
+    record?: RunContextRecorder | false | undefined;
     github?: GitHubEvidenceCollector;
     /** Cloud adapters for identities that workflow jobs request, such as `{ aws: awsWorkflowRoleAssessor(...), gcp: gcpWorkflowServiceAccountAssessor(...) }`. */
     workflowIdentity?: WorkflowIdentityAssessors;
@@ -26,6 +29,7 @@ export async function prepareTools(
     inspectors: [githubPermissionPreflight(preflight.github, preflight.workflowIdentity ? { workflowIdentity: preflight.workflowIdentity } : {}), awsPermissionPreflight(preflight.aws),
       gcpPermissionPreflight(preflight.gcp), azurePermissionPreflight(preflight.azure)],
     signal: options.context.signal,
+    record: preflight.record,
     ...(preflight.maxAgeMs === undefined ? {} : { maxAgeMs: preflight.maxAgeMs }),
   });
   admitToolSession(session, report, preflight.requiredChecks);

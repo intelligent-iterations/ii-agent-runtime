@@ -1,3 +1,5 @@
+import type { RunContextRecorder } from '../telemetry/run-context.js';
+
 /** The worker's network once isolated: it reaches only `address`, and only after `connect`. */
 export interface Isolation { address: string; connect(port: number): Promise<string | void>; close(): Promise<void> }
 export interface SetupResult { label: string; exitCode: number; seconds: number; timedOut: boolean }
@@ -36,7 +38,15 @@ export interface Worker {
 /** Agent resources enforced by the explicitly selected execution target. */
 export interface WorkerResources { diskGiB?: number; userNamespaces?: boolean; image: string; cpu: number; memoryMiB: number; timeoutSeconds: number; configurationDigest: string }
 /** The caller's Run deadline and cancellation apply to acquisition, not final cleanup. */
-export interface ExecutionContext { deadlineMs: number; signal: AbortSignal }
+export interface ExecutionContext {
+  deadlineMs: number;
+  signal: AbortSignal;
+  /**
+   * Where the target records its placement and deployment steps, from validation to teardown. Left out, that is the run
+   * the target works in, or a run of its own. `false` records nothing.
+   */
+  record?: RunContextRecorder | false | undefined;
+}
 export interface ExecutionTarget { provision(resources: WorkerResources, context?: ExecutionContext): Promise<Worker>; close(): Promise<void> }
 
 export class UnsupportedPipelineTarget extends Error {

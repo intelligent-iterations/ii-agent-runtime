@@ -8,6 +8,8 @@ export interface Authorization {
   reason: string;
   decision: unknown;
   subjectId: string;
+  /** Who asked, as a reference such as `user:4`; recorded in the run journal, never a name. */
+  actorId?: string;
   inputDigest: string;
   task: PipelineTask;
   /** Branch to start from and deliver into; undefined means the repository's default branch. */

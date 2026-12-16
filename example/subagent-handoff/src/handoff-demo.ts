@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_TASK } from './handoff-settings.js';
-import { agentCostCeilingMicrousd, dollars, MODEL_LIMITS, type LiveModelConfig, type ModelSession } from './agents/handoff-model-session.js';
+import { agentCostCeilingMicrousd, dollars, MODEL_LIMITS, type LiveModelConfig, type ModelObserver, type ModelSession } from './agents/handoff-model-session.js';
 import { printRun, type Print } from './handoff-report.js';
 import { runHandoff, type HandoffResult } from './handoff/handoff-workflow.js';
 
@@ -27,11 +27,13 @@ export interface DemoOptions {
   model: string;
   /**
    * One model session per agent run ("planner" or "coder"). `npm run demo` passes the runtime's OpenAI adapter;
-   * `npm run test:demo` passes the same adapter with its calls to OpenAI intercepted.
+   * `npm run test:demo` passes the same adapter with its calls to OpenAI intercepted. `observe` records its requests.
    */
-  models(subject: string): ModelSession;
+  models(subject: string, observe: ModelObserver): ModelSession;
   signal: AbortSignal;
   telemetryFile?: string;
+  /** Run history directory: each setup is one run there, with its own journal. Omitted means no journal. */
+  history?: string;
   print?: Print;
 }
 
@@ -56,7 +58,7 @@ async function runSampleCase(setup: typeof DEMO_SETUPS[number],
     cpSync(sample, root, { recursive: true });
     print(`\n== ${setup.label} ==`);
     const handoffResult = await runHandoff({ root, task: DEFAULT_TASK, testScript: 'test', model: options.model, models: options.models,
-      signal: options.signal, telemetryFile: options.telemetryFile,
+      signal: options.signal, telemetryFile: options.telemetryFile, history: options.history,
       ...('coderWritablePaths' in setup ? { coderWritablePaths: setup.coderWritablePaths, probe: setup.probe } : {}) });
     printRun(print, handoffResult);
     return handoffResult;

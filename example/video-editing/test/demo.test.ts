@@ -5,8 +5,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import type {ExecutionTarget,Worker,WorkerResources} from '@intelligent-iterations/ii-agent-runtime/pipeline';
+import {runTelemetry} from '@intelligent-iterations/ii-agent-runtime/runtime';
+import {listRunHistory,readRunHistory} from '@intelligent-iterations/ii-agent-runtime/telemetry';
 import {parseVideoRenderSettings} from '../src/video-render-settings.js';
-import {renderProject} from '../src/render/render-project.js';
+import {recordedRender,renderProject} from '../src/render/render-project.js';
 import type {TargetFactory} from '../src/render/render-execution.js';
 import {tarBuffer} from './tar-fixture.js';
 
@@ -145,6 +147,38 @@ test('validation problems say which video failed which check',async()=>{
   const workspaceFixture=fixture(),executionTarget=target({proof});try{
    const result=await renderProject(workspaceFixture.c,executionTarget.factory);assert.equal(result.status,'failed');assert.match(result.error!,expected);
    assert.equal(executionTarget.closed,2);assert.ok(!existsSync(join(workspaceFixture.c.output,'videos.tar')));
+  }finally{workspaceFixture.close();}
+ }
+});
+
+// The journal the console reads, written to a temporary history: never to your own.
+test('each render records its workers, spans, output sizes and cleanup in the run journal',async()=>{
+ const worker=(role:string)=>[`supervisor:worker.provisioned:${role}`,`supervisor:worker.isolated:${role}`];
+ const rendered=['renderer:render.started:',...worker('renderer'),'renderer:render.completed:'];
+ for(const [name,options,status,expected] of [
+  ['passed',{},'succeeded',[...rendered,'supervisor:cleanup.completed:renderer','validator:validation.started:',...worker('validator'),
+   'validator:validation.completed:','supervisor:cleanup.completed:validator']],
+  ['invalid video',{proof:{error:'landscape',file:'short.mp4',width:1280,height:720}},'failed',[...rendered,'supervisor:cleanup.completed:renderer',
+   'validator:validation.started:',...worker('validator'),'validator:validation.failed:','supervisor:cleanup.completed:validator']],
+  ['cleanup failure',{cleanupFailure:true},'failed',[...rendered,'supervisor:cleanup.failed:renderer','supervisor:cleanup.failed:renderer']],
+ ] as [string,Parameters<typeof target>[0],string,string[]][]){
+  const workspaceFixture=fixture(),executionTarget=target(options),history=join(workspaceFixture.root,'history');try{
+   const result=await recordedRender(workspaceFixture.c,runTelemetry({history}),{targetFactory:executionTarget.factory});
+   const [run]=listRunHistory(history).runs;
+   assert.equal(run.status,status,name);assert.equal(run.harness,undefined);
+   assert.deepEqual(run.worker,{image:workspaceFixture.c.image,cpu:1,memoryMiB:1024,timeoutSeconds:600});
+   const {project:_project,output:_output,...configuration}=workspaceFixture.c;
+   assert.equal(run.configurationDigest,'sha256:'+createHash('sha256').update(JSON.stringify(configuration)).digest('hex'),'settings without local folders');
+   const {events}=readRunHistory(run.runId,history)!;
+   assert.deepEqual(events.map(event=>`${event.source}:${event.type}:${event.data.worker??''}`),expected,name);
+   assert.ok(!JSON.stringify(events).includes(workspaceFixture.root),'no local paths');
+   const data=(type:string)=>events.find(event=>event.type===type)?.data;
+   assert.deepEqual(data('render.started'),{id:result.runId,name:'moviepy',inputs:1,inputBytes:5});
+   if(name==='passed'){
+    assert.deepEqual(data('validation.completed'),{id:result.runId,videos:1,videoBytes:13,archiveBytes:result.media!.archive_bytes});
+    assert.deepEqual(data('cleanup.completed'),{worker:'renderer',cleanup:'confirmed'});
+   }
+   if(name==='invalid video')assert.deepEqual(data('validation.failed'),{id:result.runId,phase:'validation'});
   }finally{workspaceFixture.close();}
  }
 });

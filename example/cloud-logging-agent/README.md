@@ -216,6 +216,8 @@ Docker's Linux VM, as it would on a Linux host. Only `OPENAI_API_KEY` and the
   (colon-separated).
 - In a clone of this repository the runtime is a link to the clone's root, so
   `start:linux` also mounts that root, read-only, at the same path.
+- `start:linux` resolves the run history (see [Run telemetry](#run-telemetry)) on your
+  Mac and mounts it at the same path, so the Codex run's journal is kept there.
 - The container controls your Docker daemon (through its socket) and the VM's firewall
   (`NET_ADMIN`). Use it only where you already trust Docker with that.
 - `npm run test:isolation:linux` runs the isolation probe the same way.
@@ -348,5 +350,7 @@ API references: [Cloud Logging entries.list](https://cloud.google.com/logging/do
 and [Codex MCP configuration](https://developers.openai.com/codex/mcp).
 
 ## Run telemetry
+
+Every demo, read and Codex run is recorded in the run history the local console reads (each `cloudLoggingErrors` call with its verdict, project and resource, never log contents); set `II_RUNTIME_HISTORY_DIR` to keep it elsewhere or `II_RUNTIME_HISTORY_DISABLED=1` to turn it off.
 
 Set `II_TELEMETRY_FILE` to a writable JSONL path before running the demo, read, or Codex command. With `start:linux`, put it in a directory shared with Docker. [Run telemetry](../../RUNTIME_GUIDE.md#run-telemetry)

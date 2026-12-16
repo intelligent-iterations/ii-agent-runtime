@@ -78,3 +78,12 @@ test('a real Codex 0.159.2 request passes the gateway, and its client metadata n
   assert.deepEqual(forwarded[1]!.input, recorded.input, 'tools and instructions travel in input for this model family and are forwarded unchanged');
   assert.deepEqual(gateway.snapshot().usage, { inputTokens: 4321, cachedInputTokens: 0, outputTokens: 7, reasoningTokens: 0 });
 });
+
+const failingObservers = { throws: () => { throw Error('observer failed'); }, rejects: async () => { throw Error('observer failed'); } };
+for (const [failure, observe] of Object.entries(failingObservers)) test(`an application's observer that ${failure} does not affect a model request or the process`, async () => {
+  const gateway = codexModelGateway({ model: 'synthetic-model', apiKey: () => 'unused', limits, signal: new AbortController().signal, observe,
+    fetch: async url => String(url).endsWith('/input_tokens') ? Response.json({ object: 'response.input_tokens', input_tokens: 100 })
+      : new Response('data: {"type":"response.completed"}\n\n', { headers: { 'content-type': 'text/event-stream' } }) });
+  assert.match(await (await gateway.respond(input())).text(), /response.completed/);
+  await new Promise(resolve => setImmediate(resolve));
+});

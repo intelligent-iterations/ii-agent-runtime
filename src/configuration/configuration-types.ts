@@ -94,6 +94,10 @@ export interface RuntimeConfiguration {
     key: string;
     assignment: string;
   }[];
+  /**
+   * Whether the SDK keeps this runtime's runs in the local run history. Defaults to true.
+   */
+  history?: boolean;
   limits: {
     enabled: boolean;
     maxConcurrent: number;

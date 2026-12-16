@@ -21,7 +21,7 @@ function messages(source: string): string[] {
 
 /** One setting such as `memoryMiB: 512`, read from either the TypeScript or the JavaScript runtime file. */
 function setting(source: string, key: string): string {
-  const match = source.match(new RegExp(`\\b${key}: (\\[[^\\]]*\\]|'[^']*'|[0-9_]+)`));
+  const match = source.match(new RegExp(`\\b${key}: (\\[[^\\]]*\\]|'[^']*'|[0-9_]+|true|false)`));
   assert.ok(match, `${key} is missing`);
   return match[1]!;
 }
@@ -32,7 +32,7 @@ test('the starter prints what example/quickstart prints', () => {
 });
 
 test('the starter runtime has the settings of example/quickstart', () => {
-  for (const key of ['name', 'image', 'cpu', 'memoryMiB', 'timeoutSeconds', 'command', 'args', 'networkProbe', 'grantedPaths']) {
+  for (const key of ['name', 'history', 'image', 'cpu', 'memoryMiB', 'timeoutSeconds', 'command', 'args', 'networkProbe', 'grantedPaths']) {
     assert.equal(setting(template('runtime.mjs'), key), setting(example('src/runtime.ts'), key), key);
   }
 });
@@ -53,4 +53,9 @@ test('the starter host files, tool and gateway match example/quickstart', () => 
 test('the starter agent is the example agent apart from the file it names in a comment', () => {
   const normalized = (source: string) => source.replace(/src\/runtime\.ts|runtime\.mjs/, 'runtime file');
   assert.equal(normalized(template('agent.mjs')), normalized(example('worker/agent.mjs')));
+});
+
+test('the macOS launcher gives each run its own temporary directory, so a run right after another finds it mounted', () => {
+  for (const launcher of [template('support/linux-host.mjs'), readFileSync(new URL('../../templates/codex/support/linux-host.mjs', import.meta.url), 'utf8')])
+    assert.match(launcher, /const temporaryDirectory = mkdtempSync\(/);
 });

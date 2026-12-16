@@ -93,7 +93,7 @@ jobs:
       grants: [createGrant({ subject, tool, resources: { repository: ['acme/app'], branch: ['main'], path: paths } })],
       context: { executionId: 'emulator', attemptId: 'emulator', inputDigest: 'sha256:emulator', deadlineMs: Date.now() + 60000, signal: new AbortController().signal },
       resolveCredential: async () => { throw Error('Preflight must not resolve the agent credential'); } });
-    const report = await preflightTools(tools, { signal: new AbortController().signal, inspectors: [githubPermissionPreflight(
+    const report = await preflightTools(tools, { record: false, signal: new AbortController().signal, inspectors: [githubPermissionPreflight(
       async (repository, branch) => ({ repository, branch, actionsEnabled: true, complete: true, source: 'github:recorded-fixture', observedAt: Date.now(),
         workflows: [{ path: '.github/workflows/deploy.yml', content: workflow }] }), { workflowIdentity: { gcp: assess } })] });
     return report.checks.find(item => item.id === 'github.workflow-execution')!;

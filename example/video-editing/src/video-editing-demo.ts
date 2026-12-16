@@ -4,12 +4,12 @@
 import {existsSync,mkdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {dirname,join,relative,resolve,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import { withRunTelemetry, type RunTelemetryObservation } from '@intelligent-iterations/ii-agent-runtime/runtime';
+import { localRunHistory, withRunTelemetry, type RunTelemetryObservation } from '@intelligent-iterations/ii-agent-runtime/runtime';
 import { defineVideoRuntime } from './runtime.js';
 import {parseVideoRenderSettings,VideoRenderSettingsError,type Editor,type VideoRenderSettings} from './video-render-settings.js';
 import {coordinatorImage,rendererImage} from './launcher/render-images.js';
 import {VideoDemoError} from './launcher/video-demo-error.js';
-import {coordinatorMounts,launchRenderCoordinator} from './launcher/docker-coordinator.js';
+import {coordinatorMounts,historyMount,launchRenderCoordinator} from './launcher/docker-coordinator.js';
 import {localHost,type VideoEditingHost} from './launcher/video-editing-host.js';
 import {extractRenderedVideos} from './launcher/render-artifact.js';
 import type {RunRecord} from './render/render-project.js';
@@ -26,6 +26,8 @@ export interface VideoDemoOptions {
   log?: (line: string) => void;
   now?: () => Date;
   telemetryFile?: string;
+  /** The run history the coordinator records each render's journal in; none when left out. */
+  history?: string;
   /** Folder holding the sample, configuration, and Dockerfiles. */
   example?: string;
 }
@@ -102,7 +104,7 @@ type RunPrinter = (line: string) => void;
 type DeliveredRun = Pick<RunRecord, 'runId' | 'status' | 'cleanup' | 'error' | 'artifact' | 'media'>;
 
 export async function runDemo(argv: string[], {
-  host = localHost, log = console.log, now = () => new Date(), example, telemetryFile = process.env.II_TELEMETRY_FILE,
+  host = localHost, log = console.log, now = () => new Date(), example, telemetryFile = process.env.II_TELEMETRY_FILE, history,
 }: VideoDemoOptions = {}): Promise<number> {
   const options = parse(argv);
   if (options.help) {
@@ -113,8 +115,9 @@ export async function runDemo(argv: string[], {
   const { path, generated } = prepareConfig(exampleRoot, options, now());
   try {
     const render = readRender(path, exampleRoot);
-    const runtime = defineVideoRuntime(render.settings, telemetryFile);
-    return await withRunTelemetry(runtime.telemetry, { runtime: runtime.name }, telemetry => runRender(render, { host, log }, telemetry));
+    // The coordinator it starts records the render in the run history, so this launch keeps no journal of its own.
+    const runtime = defineVideoRuntime(render.settings, { file: telemetryFile, history: false });
+    return await withRunTelemetry(runtime.telemetry, { runtime: runtime.name }, telemetry => runRender(render, { host, log, history }, telemetry));
   } finally {
     if (generated) rmSync(path, { force: true });
   }
@@ -144,7 +147,7 @@ function verifyDirectories(settings: VideoRenderSettings): void {
   if (problems.length) throw new VideoRenderSettingsError(problems);
 }
 
-interface RenderOutput { host: VideoEditingHost; log: RunPrinter }
+interface RenderOutput { host: VideoEditingHost; log: RunPrinter; history?: string }
 
 async function runRender(render: DemoRender, output: RenderOutput, telemetry: RunTelemetryObservation): Promise<number> {
   const status = startCoordinator(render, output);
@@ -166,12 +169,13 @@ async function runRender(render: DemoRender, output: RenderOutput, telemetry: Ru
   return 0;
 }
 
-function startCoordinator({ settings, path, editor, example, suppliedImage }: DemoRender, { host, log }: RenderOutput): number {
-  const mounts = coordinatorMounts(host, { configPath: path, project: settings.project, output: settings.output });
+function startCoordinator({ settings, path, editor, example, suppliedImage }: DemoRender, { host, log, history: requested }: RenderOutput): number {
+  const history = historyMount(host, requested, log);
+  const mounts = coordinatorMounts(host, { configPath: path, project: settings.project, output: settings.output, history });
   const image = suppliedImage ? undefined : rendererImage(host.runCommand, { example, editor }, log);
   const coordinator = coordinatorImage(host.runCommand, example, log);
   log(`Rendering ${displayPath(settings.project, host.home)} with ${editor} in an offline worker (${settings.cpu} CPUs, ${settings.memoryMiB} MiB, ${settings.timeoutSeconds}s limit)...`);
-  return launchRenderCoordinator(host, { coordinator, mounts, configPath: path, image });
+  return launchRenderCoordinator(host, { coordinator, mounts, configPath: path, image, history });
 }
 
 function displayPath(path: string, home: string): string {
@@ -191,7 +195,8 @@ function printResults(record: DeliveredRun, { editor, videos, recordPath }: {
 }
 
 if(process.argv[1]&&fileURLToPath(import.meta.url)===realpathSync(process.argv[1])){
-  runDemo(process.argv.slice(2)).then(code=>{process.exitCode=code;},error=>{
+  // The coordinator records each render in this example's run history, which the console reads.
+  Promise.resolve().then(()=>runDemo(process.argv.slice(2),{history:localRunHistory(exampleDirectory())})).then(code=>{process.exitCode=code;},error=>{
     console.error(error instanceof VideoRenderSettingsError||error instanceof VideoDemoError?error.message:
       'The demo stopped unexpectedly. Check that Docker is running, then try again.');
     process.exitCode=1;

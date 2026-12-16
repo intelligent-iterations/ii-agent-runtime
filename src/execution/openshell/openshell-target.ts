@@ -5,6 +5,9 @@ import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { validateWorkerResources } from '../worker-resources.js';
+import { chosenRecorder } from '../../telemetry/current-run.js';
+import { DeploymentSteps, workerDetails } from '../deployment-steps.js';
+import { currentHosting, recordedTarget } from '../recorded-target.js';
 import type { ExecutionContext, ExecutionTarget, Isolation, Worker, WorkerCommandRunner, WorkerResources } from '../execution-target.js';
 import { runTrustedProcess, type ProcessRunner } from '../host-process/trusted-process.js';
 import { assertOpenShellSetup, runOpenShellSetup } from './openshell-worker-setup.js';
@@ -44,11 +47,10 @@ type SetupResult = Awaited<ReturnType<Worker['setup']>>;
 
 /** Experimental pinned CLI adapter. OpenShell owns the sandbox; the host gateway owns workload credentials. */
 export function openshellTarget(targetOptions: OpenShellTargetOptions): ExecutionTarget {
-  const target = new OpenShellExecution(targetOptions);
-  return { provision: (resources, context) => target.provision(resources, context), close: () => target.close() };
+  return recordedTarget(new OpenShellExecution(targetOptions), { placement: { hosting: currentHosting(), isolation: 'openshell' } });
 }
 
-class OpenShellExecution {
+class OpenShellExecution implements ExecutionTarget {
   private readonly operations: TargetOperations;
   private readonly owner = randomBytes(16).toString('hex');
   private readonly name = `ii-${this.owner.slice(0, 16)}`; // The pinned CLI caps names at 19 characters.
@@ -58,6 +60,7 @@ class OpenShellExecution {
   private readonly policy: OpenShellPolicyControl;
   private readonly wait: (delayMs: number) => Promise<unknown>;
   private phase: Phase = 'new';
+  private steps = new DeploymentSteps();
   private networkPolicy: NetworkPolicy = 'sealed';
   private directoryCreated = false;
   private sandboxMayExist = false;
@@ -81,12 +84,14 @@ class OpenShellExecution {
   async provision(resources: WorkerResources, context?: ExecutionContext): Promise<Worker> {
     if (this.phase !== 'new') throw Error('OpenShell provisioning session already used');
     this.phase = 'provisioning';
+    this.steps = new DeploymentSteps(chosenRecorder(context?.record));
     const checked = validateWorkerResources(resources);
     assertSupportedResources(checked);
+    this.steps.validated(checked);
     this.operations.start(checked.timeoutSeconds, context);
     const address = gatewayAddress(this.options.host?.gatewayAddress);
     this.createDirectory();
-    await this.createSandbox(checked);
+    await this.steps.run('worker', workerDetails('openshell', checked), () => this.createSandbox(checked));
     if (this.phase !== 'provisioning') throw Error('OpenShell provisioning was interrupted');
     this.phase = 'ready';
     return this.worker(address, context);
@@ -96,7 +101,7 @@ class OpenShellExecution {
     if (this.phase === 'closed') return Promise.resolve();
     if (this.closePromise) return this.closePromise;
     this.phase = 'closing';
-    const closing = this.teardown();
+    const closing = this.sandboxMayExist ? this.steps.run('teardown', {}, () => this.teardown()) : this.teardown();
     this.closePromise = closing;
     void closing.catch(() => { this.closePromise = undefined; });
     return closing;

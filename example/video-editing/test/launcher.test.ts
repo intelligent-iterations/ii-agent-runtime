@@ -54,7 +54,8 @@ function docker(options:{images?:string[];digests?:string[]|null;daemon?:boolean
     return options.exitCode??(options.status==='failed'?1:0);
   };
   return {calls,attached,logs,deps:(example:string,home:string,platform:NodeJS.Platform='darwin'):VideoDemoOptions=>
-    ({host:{runCommand,attachDocker:attach,platform,home,user:{uid:501,gid:20}},log:line=>logs.push(line),now:()=>now,example})};
+    ({host:{runCommand,attachDocker:attach,platform,home,user:{uid:501,gid:20}},log:line=>logs.push(line),now:()=>now,example,
+      history:join(dirname(example),'history')})};
 }
 
 function packFixture(args: string[]): string {
@@ -126,13 +127,18 @@ test('npm run demo builds the images once and runs the sample in the coordinator
     const mounts=args.flatMap((argument,index)=>argument==='--mount'?[args[index+1]]:[]);
     assert.ok(mounts.some(mount=>mount.includes(join(workspaceFixture.example,'results'))&&mount.includes('"target='+join(workspaceFixture.example,'results')+'"')),'same-path results mount');
     assert.ok(mounts.some(mount=>mount.includes(join(workspaceFixture.example,'sample'))),'the sample is mounted');
+    const history=join(workspaceFixture.root,'history');
+    assert.ok(mounts.some(mount=>mount.includes('"target='+history+'"')),'the run history is mounted at the same path');
+    assert.ok(args.includes('II_RUNTIME_HISTORY_DIR='+history));
     const run=join(workspaceFixture.example,'results',`remotion-${stamp}`);
     assert.deepEqual(readdirSync(join(run,'videos')).sort(),['short-1.mp4','short-2.mp4']);
     assert.ok(!readdirSync(join(workspaceFixture.example,'results')).some(name=>name.startsWith('.')),'the generated config is removed');
     assert.ok(dockerFixture.logs.some(line=>line.includes('Rendered 2 portrait shorts with remotion')));
-    // A second run reuses both images.
-    await runDemo(['--editor','remotion'],{...dockerFixture.deps(workspaceFixture.example,workspaceFixture.root),now:()=>new Date('2026-11-16T05:00:00Z')});
+    // A second run reuses both images; without a run history, the coordinator keeps none.
+    await runDemo(['--editor','remotion'],{...dockerFixture.deps(workspaceFixture.example,workspaceFixture.root),history:undefined,now:()=>new Date('2026-11-16T05:00:00Z')});
     assert.equal(dockerFixture.calls.filter(call=>call.args[0]==='build').length,2);
+    assert.ok(dockerFixture.attached[1].includes('II_RUNTIME_HISTORY_DISABLED=1'));
+    assert.ok(!dockerFixture.attached[1].some(argument=>argument.includes(history)));
   }finally{workspaceFixture.close();}
 });
 

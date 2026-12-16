@@ -44,7 +44,7 @@ if (provider === 'aws') {
   assert.ok(simulationUnavailable, 'Moto does not implement principal-policy simulation; this must remain explicit');
 }
 const inspector = provider === 'aws' ? awsPermissionPreflight : azurePermissionPreflight;
-const report = await preflightTools(session, { signal, inspectors: [inspector(async () => inventory)] });
+const report = await preflightTools(session, { record: false, signal, inspectors: [inspector(async () => inventory)] });
 assert.throws(() => admitToolSession(session, report), /PREFLIGHT_REQUIREMENT_UNMET/);
 const absent = await collect({ ...input, grants: session.grants.map(grant => ({ ...grant, resources: { [field]: [resource + '-absent'] } })) });
 assert.equal(absent.resources.length, 0);

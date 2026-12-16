@@ -82,7 +82,7 @@ function logRecord(event: RunJournalEvent, { run, ids, spanKeys, context }: Span
   const { data, source, type } = event;
   const spanKey = [operationKey(event, context.harnessName), threadKey(data.threadId)]
     .find(candidate => candidate !== undefined && spanKeys.has(candidate));
-  const usage = type === 'model.usage' || type === 'model.request.completed' ? modelUsage(data, run.harness.model, context.modelProvider) : {};
+  const usage = type === 'model.usage' || type === 'model.request.completed' ? modelUsage(data, run.harness?.model, context.modelProvider) : {};
   return {
     timeUnixNano: nanos(observedAt(event)), observedTimeUnixNano: nanos(event.timestamp),
     traceId: ids.traceId, spanId: ids.spanId(spanKey), eventName: `${source}.${type}`,
@@ -112,7 +112,8 @@ function operationIntervals(events: RunJournalEvent[], harnessName: string) {
   const operations = new Map<string, TraceOperation>();
   for (const event of events) {
     const starts = event.type.endsWith('.started');
-    if (!starts && !event.type.endsWith('.completed') && event.type !== 'thread.tool.result') continue;
+    const ends = event.type.endsWith('.completed') || event.type === 'thread.tool.result' || stageEnd(event);
+    if (!starts && !ends) continue;
     const key = operationKey(event, harnessName);
     if (!key) continue;
     const operation = operations.get(key);
@@ -126,7 +127,17 @@ function threadKey(threadId: unknown) {
   return typeof threadId === 'string' && threadId ? `thread:${threadId}` : undefined;
 }
 
+// A stage recorded as a start and an end (agent.started, then agent.completed or agent.failed) is a span. The supervisor
+// records the run's stages, and the runtime records its deployment's.
+const STAGE_SOURCES = new Set(['supervisor', 'runtime']);
+const STAGE_EVENT = /^([a-z][a-z.]*)\.(started|completed|failed)$/;
+
+function stageEnd({ source, type }: RunJournalEvent) {
+  return STAGE_SOURCES.has(source) && type.endsWith('.failed') && STAGE_EVENT.test(type);
+}
+
 function operationKey({ source, type, data }: RunJournalEvent, harnessName: string) {
+  if (STAGE_SOURCES.has(source)) return STAGE_EVENT.test(type) ? `stage:${type.replace(STAGE_EVENT, '$1')}` : undefined;
   if (source === 'gateway' && type.startsWith('tool.') && data.callId) return `tool:${data.callId}`;
   if (source === 'gateway' && type.startsWith('model.request.') && Number.isSafeInteger(data.requestId)) return `model:${data.requestId}`;
   if (source === harnessName && type.startsWith('thread.tool.') && data.callId) return `${harnessName}-tool:${data.threadId}:${data.callId}`;
@@ -138,9 +149,10 @@ function operationSpan({ key, start, end }: CompletedOperation, { run, ids, span
   const { threadId, parentThreadId } = start.data;
   const enclosingThread = start.type === 'thread.discovered' ? parentThreadId : threadId;
   const parentKey = threadKey(enclosingThread);
-  const description = start.type === 'model.request.started'
-    ? describeModelRequest(start.data, end.data, { defaultModel: run.harness.model, modelProvider: context.modelProvider })
-    : describeActivity(start, end.data, context.harnessName);
+  const description = key.startsWith('stage:') ? describeStage(key.slice('stage:'.length), end)
+    : start.type === 'model.request.started'
+      ? describeModelRequest(start.data, end.data, { defaultModel: run.harness?.model, modelProvider: context.modelProvider })
+      : describeActivity(start, end.data, context.harnessName);
   return buildSpan(ids, {
     key, parentKey: parentKey && spanKeys.has(parentKey) ? parentKey : undefined,
     startTime: observedAt(start), endTime: observedAt(end), ...description,
@@ -148,12 +160,18 @@ function operationSpan({ key, start, end }: CompletedOperation, { run, ids, span
 }
 
 function describeModelRequest(request: EventData, result: EventData,
-  { defaultModel, modelProvider }: { defaultModel: string; modelProvider: string }): SpanDescription {
+  { defaultModel, modelProvider }: { defaultModel: string | undefined; modelProvider: string }): SpanDescription {
   return {
     name: `chat ${request.model}`, kind: CLIENT_SPAN_KIND,
     statusCode: ['failed', 'interrupted'].some(status => status === result.outcome) ? ERROR_STATUS : UNSET_STATUS,
     fields: { ...modelUsage(result, defaultModel, modelProvider), 'ii.runtime.model.outcome': result.outcome },
   };
+}
+
+function describeStage(stage: string, { source, type, data }: RunJournalEvent): SpanDescription {
+  const failed = type.endsWith('.failed') || data.timedOut === true || typeof data.exitCode === 'number' && data.exitCode !== 0;
+  return { name: stage, statusCode: failed ? ERROR_STATUS : UNSET_STATUS,
+    fields: { 'ii.runtime.event.source': source, 'ii.runtime.stage.exit_code': data.exitCode } };
 }
 
 function describeActivity({ source, type, data }: RunJournalEvent, result: EventData, harnessName: string): SpanDescription {
@@ -200,7 +218,7 @@ type FinishedRun = RunJournalSummary & { finishedAt: string; durationMs: number 
 function completedRunMetrics(run: FinishedRun, events: RunJournalEvent[], modelProvider: string) {
   const metrics = [];
   const observations = events.filter(event => event.type === 'model.request.completed').map(event => event.data);
-  const model = attributes({ 'gen_ai.provider.name': modelProvider, 'gen_ai.operation.name': 'chat', 'gen_ai.request.model': run.harness.model });
+  const model = attributes({ 'gen_ai.provider.name': modelProvider, 'gen_ai.operation.name': 'chat', 'gen_ai.request.model': run.harness?.model });
   const durations = observations.flatMap(event => typeof event.durationMs === 'number' && Number.isFinite(event.durationMs) ? [event.durationMs / 1000] : []);
   const tokens = ([['input', 'inputTokens'], ['output', 'outputTokens']] as const).flatMap(([direction, counter]) => {
     const values = observations.map(event => usageCounters(event)?.[counter])
@@ -233,7 +251,7 @@ function histogramPoint(run: FinishedRun, attributes: OtlpAttribute[], values: n
   };
 }
 
-function modelUsage(data: EventData, model: string, modelProvider: string): EventData {
+function modelUsage(data: EventData, model: string | undefined, modelProvider: string): EventData {
   const usage = usageCounters(data);
   return {
     'gen_ai.provider.name': modelProvider, 'gen_ai.operation.name': 'chat', 'gen_ai.request.model': data.model ?? model,
@@ -250,7 +268,7 @@ function usageCounters(data: EventData): EventData | undefined {
 function resource(run: RunJournalSummary, harnessName: string) {
   // A distinct producer per launcher keeps concurrent delta intervals from overlapping on one stream.
   return { attributes: attributes({ 'service.name': 'ii-agent-runtime', 'ii.runtime.harness': harnessName,
-    'ii.runtime.harness.version': run.harness.version, 'service.instance.id': run.runId.slice(14) }) };
+    'ii.runtime.harness.version': run.harness?.version, 'service.instance.id': run.runId.slice(14) }) };
 }
 
 function traceIdentifiers(run: RunJournalSummary) {

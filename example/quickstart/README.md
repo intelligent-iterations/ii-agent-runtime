@@ -44,6 +44,7 @@ Grant: read welcome.txt
   ✗ open http://1.1.1.1      blocked   the worker has no route to the internet
 
 Cleaned up the worker and everything it used.
+See this run: npx ii-agent-runtime console
 ```
 
 What happened:
@@ -59,6 +60,11 @@ What happened:
 4. The agent tried to reach the internet directly and could not.
 5. The runtime removed everything it created.
 
+Each run is recorded in this project's run history, which the
+[console](../../RUNTIME_GUIDE.md#use-the-console) reads. Set `history: false` in
+`src/runtime.ts` to keep none, or `II_RUNTIME_HISTORY_DIR` to record it
+elsewhere.
+
 The first run takes about two minutes. On macOS it builds a Linux host image
 (about 1.8 GB) that carries Docker, OpenTofu and `iptables`, and it pulls the
 worker image. Later runs take about 15 seconds.
@@ -71,7 +77,10 @@ memory and time limits, the agent command, and the grant.
 - **Change the grant.** Edit `grantedPaths`. Grants are exact values with no
   wildcards. Add `private-notes.txt` and the gateway allows the second read.
   The stand-in agent expects a refusal there, so update `worker/agent.mjs` to
-  match.
+  match. Before the worker starts, the preflight inspector in
+  [`src/read-host-file-tool.ts`](src/read-host-file-tool.ts) checks the grant.
+  It refuses the run if a granted path is missing, leaves `host-files/`, or
+  looks like a secret, such as `.env`.
 - **Swap the tool.** [`src/read-host-file-tool.ts`](src/read-host-file-tool.ts)
   defines the tool with `defineTool`: a name, an input schema, the fields that
   identify the resource, and the function that runs on the host. Replace it

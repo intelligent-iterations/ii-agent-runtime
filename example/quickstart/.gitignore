@@ -3,4 +3,4 @@ dist/
 
 
 .state/
-.linux-host-tmp/
+.linux-host-tmp*/

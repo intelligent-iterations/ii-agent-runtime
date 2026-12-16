@@ -1,11 +1,14 @@
-import { basename, isAbsolute } from 'node:path';
+import { existsSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { parseArgs } from 'node:util';
+import { localRunHistory } from '@intelligent-iterations/ii-agent-runtime/runtime';
 import type { WorkflowIdentityAssessor } from '@intelligent-iterations/ii-agent-runtime/tools';
 import { loadAgent, singleScope } from './grants/agent-grants.js';
 import { checkGcpTokenFile, gcpServiceAccounts } from './evidence/service-account-evidence.js';
 import { checkoutOf, githubWorkflows, localWorkflows } from './evidence/repository-workflow-evidence.js';
 import { checkBoundary, requireWorkflowFiles, type BoundaryResult } from './preflight/deployment-boundary-preflight.js';
 import { renderComparison, renderResult } from './preflight/boundary-report.js';
+import type { BoundaryTelemetry } from './runtime.js';
 
 const usage = `Usage: deployment-boundary-checker --grants <file> [--compare <file>] (--workflows <dir> | --github)
                                     [--gcp-token-file <path>] [--report] [--json]
@@ -29,6 +32,9 @@ assessed. Identities from other clouds are always listed, never assessed.
 Exit codes: 0 no recognized path, 1 path found, 2 can't tell, 64 usage or configuration error.
 With --compare, the exit code describes the --compare configuration.
 
+Each grants file checked is one run in the local run history, which the console reads.
+II_RUNTIME_HISTORY_DIR=<dir> moves it; II_RUNTIME_HISTORY_DISABLED=1 keeps none.
+
 npm run demo checks agents/broad.ts and agents/restricted.ts against the public repository
 GoogleCloudPlatform/secrets-store-csi-driver-provider-gcp on GitHub: GITHUB_TOKEN=$(gh auth token) npm run demo`;
 
@@ -42,6 +48,7 @@ interface CheckCommand {
   files: string[];
   workflowSource: { kind: 'local'; directory: string } | { kind: 'github'; token: string };
   tokenFile: string | undefined;
+  telemetry: BoundaryTelemetry;
   report: boolean;
   json: boolean;
 }
@@ -60,7 +67,7 @@ async function main(argv: string[]): Promise<number> {
   }
   const evidence = configureEvidence(command.tokenFile);
   const runs: BoundaryRun[] = [];
-  for (const file of command.files) runs.push(await inspectAgent(file, command.workflowSource, evidence));
+  for (const file of command.files) runs.push(await inspectAgent(file, command, evidence));
   printRuns(runs, command, evidence);
   const answer = runs.at(-1)!.result.answer;
   return answer === 'yes' ? 1 : answer === 'unknown' ? 2 : 0;
@@ -80,7 +87,15 @@ function parseCommand(argv: string[]): CheckCommand | undefined {
     ? { kind: 'local', directory: values.workflows }
     : { kind: 'github', token: githubToken() };
   return { files: values.compare ? [values.grants, values.compare] : [values.grants], workflowSource, tokenFile,
+    telemetry: { file: process.env.II_TELEMETRY_FILE, history: localRunHistory(checkerFolder()) },
     report: values.report === true, json: values.json === true };
+}
+
+/** This checker's folder, from src/cli.ts or the compiled dist/src/cli.js. Its run history is kept under its path. */
+function checkerFolder(): string {
+  let folder = import.meta.dirname;
+  while (!existsSync(join(folder, 'package.json')) && dirname(folder) !== folder) folder = dirname(folder);
+  return folder;
 }
 
 function githubToken(): string {
@@ -97,12 +112,12 @@ function configureEvidence(tokenFile: string | undefined): CommandEvidence {
   return { identity: tokenFile ? { gcp: gcpServiceAccounts(tokenFile, notes) } : {}, notes, warnings: new Set<string>() };
 }
 
-async function inspectAgent(file: string, source: CheckCommand['workflowSource'], evidence: CommandEvidence): Promise<BoundaryRun> {
+async function inspectAgent(file: string, { workflowSource: source, telemetry }: CheckCommand, evidence: CommandEvidence): Promise<BoundaryRun> {
   const agent = await loadAgent(file);
   const workflows = source.kind === 'local'
     ? localEvidence({ file, directory: source.directory, agent }, evidence.warnings)
     : githubWorkflows(source.token, evidence.notes);
-  const boundaryResult = await checkBoundary({ agent, workflows, telemetryFile: process.env.II_TELEMETRY_FILE,
+  const boundaryResult = await checkBoundary({ agent, workflows, telemetry,
     ...(Object.keys(evidence.identity).length ? { workflowIdentity: evidence.identity } : {}) });
   if (source.kind === 'github') requireWorkflowFiles(boundaryResult, file);
   return { label: label(file), result: boundaryResult };

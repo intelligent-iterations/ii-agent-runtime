@@ -15,7 +15,7 @@ const plural = (count: number, one: string, many = `${one}s`) => `${count} ${cou
  * makes, then asks for another service and for a mutation, and shows that both are denied before Google is called.
  */
 export async function checkLoggingBoundary(context: LoggingRunContext, minutes: number): Promise<number> {
-  const { settings, terminal, telemetry } = context;
+  const { settings, terminal } = context;
   const google = countProviderCalls(context.google);
   const gateway = await startGateway({
     project: settings.project, resourceType: settings.resourceType, resource: settings.resource,
@@ -23,7 +23,6 @@ export async function checkLoggingBoundary(context: LoggingRunContext, minutes: 
     address: '127.0.0.1', signal: context.signal, deadlineMs: Date.now() + 120_000, model: disabledModel,
     ...google.access, hostLog: line => terminal.writeError(line),
   });
-  telemetry.observeGateway(gateway.snapshot);
   try {
     terminal.writeLine('Cloud Logging errors for Codex: boundary check on your service (no model)\n');
     terminal.writeLine(describeLoggingGrant(settings));

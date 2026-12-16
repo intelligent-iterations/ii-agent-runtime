@@ -70,6 +70,7 @@ export function createPipeline(compiled: CompiledFactoryRuntime, pipelineOptions
       if (used) throw Error('A pipeline runs once');
       used = true;
       let modelKey = pipelineOptions.secrets.modelKey;
+      const openModel = adapters?.openModel ?? executionServices.codexModelGateway;
       const source = githubSourceHost(compiled, { consumer: pipelineOptions.consumer, privateKey: pipelineOptions.secrets.codeHostKey,
         scratch: pipelineOptions.host.workParent, executablePath: pipelineOptions.host.executablePath, services: github });
       const intake = trigger.kind === 'custom' ? trigger.intake : githubIssueIntake(compiled, { api: trigger.api, run: trigger.run, event: trigger.event,
@@ -81,8 +82,8 @@ export function createPipeline(compiled: CompiledFactoryRuntime, pipelineOptions
           executablePath: pipelineOptions.host.executablePath,
           executeCodex: adapters?.executeCodex ?? executeCodexWorker,
         }),
-        model: openaiModel(compiled.runtime, { apiKey: () => modelKey,
-          services: { codexModelGateway: adapters?.openModel ?? executionServices.codexModelGateway } }),
+        model: observe => openaiModel(compiled.runtime, { apiKey: () => modelKey,
+          services: { codexModelGateway: gatewayOptions => openModel({ ...gatewayOptions, observe }) } }),
         gateway: input => openGateway({ ...input, deniedRequests: input.grants.flatMap(grant =>
           ['', '/'].map(suffix => ({ method: 'POST', path: `/github/${grant.repository}/issues${suffix}` }))) }),
         dispose: () => { modelKey = ''; },

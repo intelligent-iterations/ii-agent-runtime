@@ -26,6 +26,9 @@ for grants-file and setup mistakes, the workflow files actually inspected, and
 notes for failed reads. It wraps the GitHub and GCP adapters' fetch to note which
 reads failed and their HTTP status. The notes use fixed wording only: they never
 include response bodies or either token. The runtime's decisions are unchanged.
+Each check is one run in the local run history: the example records each workflow
+read and GCP assessment as a span, and `preflightTools` and `admitToolSession` record
+the report and the admission decision.
 
 The checker creates a tool session only to run preflight. Its credential
 resolver always throws, so the agent's own repository credential is never read.

@@ -23,7 +23,7 @@ const inventory = (provider: string): AuthorityInventory => ({ provider, complet
   evidence: [{ source: 'provider:test-capture', observedAt: Date.now(), resource: 'resource-a' }],
   resources: [{ scope: { resource: ['resource-a'] }, executionIdentity: 'identity:privileged', independentApproval: false,
     authority: [{ provider, operation: 'ungranted.operation', resources: { resource: ['production'] } }] }] });
-const run = (input: ReturnType<typeof session>, inspectors: PreflightInspector[]) => preflightTools(input, { inspectors, signal: new AbortController().signal });
+const run = (input: ReturnType<typeof session>, inspectors: PreflightInspector[]) => preflightTools(input, { record: false, inspectors, signal: new AbortController().signal });
 
 test('cloud rules do not treat a restricted payload as arbitrary code or borrow unrestricted grants from another resource', async () => {
   const constrained = session('aws', ['lambda:UpdateFunctionCode', 'lambda:InvokeFunction'], { constrained: true });
@@ -113,7 +113,7 @@ test('preflight times out a collector that ignores cancellation', async () => {
   // Keep an event-loop handle while the runtime timeout (which is unrefed by Node) fires.
   const keepAlive = setInterval(() => {}, 1000);
   try {
-    const result = await preflightTools(input, { inspectors: [inspector], signal: new AbortController().signal, timeoutMs: 10 });
+    const result = await preflightTools(input, { record: false, inspectors: [inspector], signal: new AbortController().signal, timeoutMs: 10 });
     assert.equal(result.checks[0]!.status, 'unknown');
   } finally { clearInterval(keepAlive); }
 });

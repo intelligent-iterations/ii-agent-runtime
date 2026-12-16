@@ -15,8 +15,8 @@ export function starterRunDirectory() {
 }
 
 export function beginStarterRunJournal(runtime, { directory = starterRunDirectory(), runId } = {}) {
-  if (process.env.II_RUNTIME_HISTORY_DISABLED === '1') return undefined;
-  const metadata = { runtime: runtime.name, harness: runtime.harness, worker: runtime.worker };
+  if (runtime.history === false || ['1', 'true'].includes(process.env.II_RUNTIME_HISTORY_DISABLED)) return undefined;
+  const metadata = { runtime: runtime.name, harness: runtime.harness, worker: runtime.worker, limits: runtime.budget };
   return beginRunJournal({ directory, metadata, configuration: runtime, runId });
 }
 

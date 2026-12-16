@@ -100,3 +100,25 @@ the factory's issue workflow.
 ## Run telemetry
 
 Set the hub repository Actions variable `II_TELEMETRY_FILE` to a writable JSONL path on the runner. For a direct launch, pass it in the trusted process environment. The host records the outcome and available usage for each run. [Run telemetry](../../RUNTIME_GUIDE.md#run-telemetry)
+
+Each `hub-launch` run is also recorded as a journal (launch decision, deployment steps, every repository call with the gateway's decision, agent, model requests, pull request, cleanup) in the run history the local console reads, on the machine that runs it (a GitHub-hosted runner discards it with the job); set `II_RUNTIME_HISTORY_DISABLED=1` to turn that off or `II_RUNTIME_HISTORY_DIR` to choose another directory.
+
+To keep each run's journal after the job and open it in the console, set `artifacts.runHistory` to `true` in the hub's
+`policy.json`. The journal then goes in the evidence folder the hub workflow already uploads, within
+`artifacts.maxBytes` and for `artifacts.retentionDays`; one that does not fit is left out with a warning. It is off by
+default because it adds to what the hub stores on GitHub. Everyone who can read the hub repository can download it.
+Download it with private permissions, which the console requires:
+
+```sh
+(umask 077; gh run download RUN_ID --repo OWNER/software-factory --dir ./hub-runs)
+ii-agent-runtime console --history ./hub-runs
+```
+
+You can also send each journal to an OpenTelemetry collector. Set the hub's Actions variable
+`OTEL_EXPORTER_OTLP_ENDPOINT` to the collector's OTLP/HTTP base URL and, if it needs a token, the Actions secret
+`OTEL_EXPORTER_OTLP_HEADERS` (for example `Authorization=Bearer%20<token>`). When a run ends, the trusted job sends
+its journal as traces (the run, dependency setup, the agent and each model request), metrics and logs (every recorded
+event, such as the launch decision, the budget reservation, the repository grant and the pull request). The launch
+takes these settings out of its environment before anything starts, so the agent never sees them, and a collector
+that cannot be reached only warns. Hubs set up before this version get the settings in their workflow when you rerun
+onboarding.

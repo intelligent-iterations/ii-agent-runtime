@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { test } from 'node:test';
 import { parse } from 'yaml';
 import { createHubWorkflow, createIssueForm, packageSettings, validateHubManifest } from './hub-files.js';
@@ -22,10 +23,18 @@ test('the hub workflow runs on hub issues, holds no concurrency group, and passe
   assert.deepEqual(job.permissions, { contents: 'read', issues: 'write', actions: 'read', deployments: 'write', packages: 'read' });
   for (const step of job.steps) if (step.run) assert.ok(!step.run.includes('${{'), `step "${step.name}" runs no interpolated expression`);
   const launch = job.steps.find((step: any) => step.id === 'launch');
-  assert.deepEqual(Object.keys(launch.env).sort(), ['FACTORY_APP_PRIVATE_KEY', 'FACTORY_ARTIFACT_PARENT', 'FACTORY_CLOUD_ENVIRONMENT', 'FACTORY_CODEX_API_KEY', 'FACTORY_GITHUB_TOKEN', 'FACTORY_HUB_LAYOUT', 'II_TELEMETRY_FILE']);
+  assert.deepEqual(Object.keys(launch.env).sort(), ['FACTORY_APP_PRIVATE_KEY', 'FACTORY_ARTIFACT_PARENT', 'FACTORY_CLOUD_ENVIRONMENT', 'FACTORY_CODEX_API_KEY', 'FACTORY_GITHUB_TOKEN', 'FACTORY_HUB_LAYOUT', 'II_TELEMETRY_FILE',
+    'OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_EXPORTER_OTLP_HEADERS']);
   assert.equal(launch.env.II_TELEMETRY_FILE, '${{ vars.II_TELEMETRY_FILE }}');
+  // The collector's address is a variable; its header, which carries the collector token, is a secret.
+  assert.deepEqual([launch.env.OTEL_EXPORTER_OTLP_ENDPOINT, launch.env.OTEL_EXPORTER_OTLP_HEADERS],
+    ['${{ vars.OTEL_EXPORTER_OTLP_ENDPOINT }}', '${{ secrets.OTEL_EXPORTER_OTLP_HEADERS }}']);
   assert.deepEqual([launch.env.FACTORY_HUB_LAYOUT, launch.env.FACTORY_APP_PRIVATE_KEY], ['current', '${{ secrets.SOFTWARE_FACTORY_GITHUB_PRIVATE_KEY }}']);
   assert.equal(launch.run, 'node example/software-factory/dist/actions-cli.js hub-launch');
+  // Every module a step imports from the build must exist: dist/ mirrors src/, so dist/<path>.js is built from src/<path>.ts.
+  const built = job.steps.flatMap((step: any) => [...String(step.run ?? '').matchAll(/example\/software-factory\/dist\/([\w/-]+)\.js/g)].map(match => match[1]));
+  assert.ok(built.length > 1);
+  for (const path of built) assert.ok(existsSync(new URL(`../${path}.ts`, import.meta.url)), `the build has dist/${path}.js`);
   assert.throws(() => createHubWorkflow({ layout, source: { repository: 'example/runtime', revision: 'a'.repeat(40), readSshKeySecret: 'AGENT_FACTORY_RUNTIME_DEPLOY_KEY' },
     image: `ghcr.io/example/worker@sha256:${'b'.repeat(64)}`, registryLogin: true, timeoutMinutes: 15, maxRunNumber: 1000, retentionDays: 7 }), /Invalid hub workflow input/,
   'the runtime deploy key is read only from the layout\'s own secret');
@@ -80,7 +89,7 @@ test('policies written by earlier versions still compile, and an unknown setting
   const earlier = { ...JSON.parse(hubPolicy(samplePolicy())), environment: { hosting: { provider: 'github' }, provider: 'github-actions', runner: 'ubuntu-latest', image: `example/agent@sha256:${'a'.repeat(64)}`, cpu: 2, memoryMiB: 4096 },
     artifacts: { provider: 'github-actions', retentionDays: 7, maxBytes: 1048576 } };
   assert.equal(compileHubPolicy(JSON.stringify(earlier), manifest, { target: 'example/sample-project' }).configuration.environment.provider, 'docker');
-  assert.deepEqual(hubLaunchSettings(JSON.stringify(earlier)), { trigger: { startLimits: { maxRunNumber: 10000, maxAttempts: 1 } }, evidence: { retentionDays: 7, maxBytes: 1048576 } });
+  assert.deepEqual(hubLaunchSettings(JSON.stringify(earlier)), { trigger: { startLimits: { maxRunNumber: 10000, maxAttempts: 1 } }, evidence: { retentionDays: 7, maxBytes: 1048576, runHistory: false } });
   for (const [path, change] of [['limits.maxConcurent', (policy: any) => { policy.limits.maxConcurent = 2; }], ['harness.apiKey', (policy: any) => { policy.harness.apiKey = 'x'; }],
     ['source', (policy: any) => { policy.source = {}; }]] as const) {
     const policy = JSON.parse(hubPolicy(samplePolicy())); change(policy);

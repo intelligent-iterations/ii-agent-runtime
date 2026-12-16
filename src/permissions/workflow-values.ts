@@ -66,7 +66,8 @@ function inputValues(eventDeclaration: unknown, name: string): Value[] {
   throw new Unresolved(`inputs.${name} (free-form dispatch input)`);
 }
 
-function workflowEvents(eventDeclaration: unknown): Record<string, unknown> {
+/** A workflow's `on:` value as a map from event name to its settings, whichever of the three spellings it uses. */
+export function workflowEvents(eventDeclaration: unknown): Record<string, unknown> {
   if (typeof eventDeclaration === 'string') return { [eventDeclaration]: null };
   if (Array.isArray(eventDeclaration)) return Object.fromEntries(eventDeclaration.map(event => [event, null]));
   return record(eventDeclaration) ? eventDeclaration : {};

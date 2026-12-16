@@ -1,8 +1,17 @@
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { exampleRoot } from '../handoff-settings.js';
 
 export interface AgentStep { tool: string; target: string; status: number; exitCode?: number }
 export interface AgentResult { status: string; text: string; steps: AgentStep[] }
+
+/** The agent loop both agents run (worker/agent.mjs), as run telemetry names it. It ships with this example, so it has the example's version. */
+export function agentHarness(model: string) {
+  const { version } = JSON.parse(readFileSync(join(exampleRoot(), 'package.json'), 'utf8')) as { version: string };
+  return { name: 'subagent-handoff-agent', version, model };
+}
 
 /** Agents get a gateway endpoint and token on stdin; their environment carries no keys from this process. */
 export const agentEnvironment = (): Record<string, string> => ({ PATH: process.env.PATH ?? '' });

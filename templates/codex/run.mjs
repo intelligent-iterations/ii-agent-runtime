@@ -50,6 +50,7 @@ async function runHere(runId) {
   try {
     await runCodexStarter({ runtime, report, history, progress: createProgress({ stream: process.stdout, mode: stdoutMode, paint }) });
     history?.finish('succeeded');
+    if (history) report('See this run: npx ii-agent-runtime console');
   } catch (error) {
     history?.record('supervisor', 'run.failed');
     history?.finish('failed');

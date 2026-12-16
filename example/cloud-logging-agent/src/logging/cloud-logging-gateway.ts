@@ -28,6 +28,7 @@ export function cloudLoggingAccess(access: CloudLoggingAccess = {}): Required<Cl
   };
 }
 
+/** The preflight report, the admitted session and each call with its verdict are recorded in the current run by the runtime. */
 export async function startGateway(gatewayOptions: CloudLoggingGatewayOptions) {
   const { address, signal, model } = gatewayOptions;
   const session = loggingSession(gatewayOptions);

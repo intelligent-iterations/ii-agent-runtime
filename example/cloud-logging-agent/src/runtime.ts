@@ -1,19 +1,20 @@
-import { telemetryToFile } from '@intelligent-iterations/ii-agent-runtime/runtime';
+import { runTelemetry } from '@intelligent-iterations/ii-agent-runtime/runtime';
 import type { CloudLoggingSettings } from './cloud-logging-settings.js';
 
 export type CloudLoggingScope = Pick<CloudLoggingSettings, 'project' | 'resourceType' | 'resource' | 'logView'>;
-export type CloudLoggingRuntimeOptions = CloudLoggingScope & Pick<CloudLoggingSettings, 'image' | 'model'> & { telemetryFile?: string };
+export type CloudLoggingRuntimeOptions = CloudLoggingScope & Pick<CloudLoggingSettings, 'image' | 'model'> & { telemetryFile?: string; history?: string };
 
 /**
  * A Codex agent that can read errors for one Cloud Run service or Cloud Function.
  * The caller supplies the settings. The CLI reads them from config.json by default.
  */
 export function cloudLoggingRuntime(runtimeOptions: CloudLoggingRuntimeOptions) {
-  const { project, resourceType, resource, logView, image, model, telemetryFile } = runtimeOptions;
+  const { project, resourceType, resource, logView, image, model, telemetryFile, history } = runtimeOptions;
   return {
     name: 'cloud-logging',
 
-    telemetry: telemetryToFile(telemetryFile),
+    // One JSONL summary line per run, and the run's journal in the history directory the console reads.
+    telemetry: runTelemetry({ file: telemetryFile, history }),
 
     sandbox: {
       image,

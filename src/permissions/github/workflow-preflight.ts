@@ -1,6 +1,7 @@
 import type { PreflightCheck, PreflightEvidence, PreflightInput, PreflightInspector } from '../tool-preflight.js';
 import type { ToolGrant } from '../tool-session.js';
 import { assessWorkflowIdentities, formatWorkflowIdentityPath, type WorkflowIdentityAssessors, type WorkflowSignal } from './workflow-authority.js';
+import { workflowAuthorityGraph, type ControlledWorkflow } from './workflow-authority-graph.js';
 import type { GitHubEvidenceCollector, GitHubRepositoryEvidence } from './workflow-evidence.js';
 import { activeReason, mentions, workflowSignals } from './workflow-inputs.js';
 
@@ -10,11 +11,11 @@ interface WorkflowEvidence {
   incomplete: boolean;
   scopes: number;
 }
-interface ControlledWorkflow { item: WorkflowSignal; paths: string[] }
 interface ExecutionPaths {
   evidence: PreflightEvidence[];
   disabled: boolean;
   inert: boolean;
+  signals: WorkflowSignal[];
   risky: WorkflowSignal[];
   controlled: ControlledWorkflow[];
   blockers: string[];
@@ -57,7 +58,7 @@ async function inspectWorkflows(inspectionInput: PreflightInput, collect: GitHub
     const evidence = await collectRepositories(writes, collect, inspectionInput.signal);
     const paths = executionPaths(writes, evidence);
     results[1] = definitionCheck(writes, paths);
-    results[2] = await executionCheck(paths, assessors, inspectionInput.signal);
+    results[2] = await executionCheck(paths, { subject: inspectionInput.subject, writes, assessors, signal: inspectionInput.signal });
   }
   return results.map((check, index) => ({ ...check, id: ids[index]!, provider: 'github', tools: names }));
 }
@@ -122,7 +123,7 @@ function executionPaths(writes: readonly ToolGrant[], { evidence, incomplete, sc
   const controlled = risky.map(item => controlledWorkflow(item, writes)).filter(entry => entry.paths.length);
   const blockers = collectBlockers({ evidence, incomplete, scopes }, signals, writes);
   const inert = !disabled && !controlled.length && !blockers.length && evidence.length > 0;
-  return { evidence: refs, disabled, inert, risky, controlled, blockers, fixedContent: writes.some(grant => !!grant.arguments.content) };
+  return { evidence: refs, disabled, inert, signals, risky, controlled, blockers, fixedContent: writes.some(grant => !!grant.arguments.content) };
 }
 
 function actionsDisabled(evidence: GitHubRepositoryEvidence[], incomplete: boolean): boolean {
@@ -132,7 +133,7 @@ function actionsDisabled(evidence: GitHubRepositoryEvidence[], incomplete: boole
 function repositorySignals(repositoryEvidence: GitHubRepositoryEvidence): WorkflowSignal[] {
   if (!repositoryEvidence.actionsEnabled) return [];
   return repositoryEvidence.workflows.flatMap(workflow => workflowSignals(workflow.content, repositoryEvidence.branch).map(job => ({
-    ...job, repository: repositoryEvidence.repository, branch: repositoryEvidence.branch, workflow: `${repositoryEvidence.repository}@${repositoryEvidence.branch}:${workflow.path}#${job.job}`,
+    ...job, repository: repositoryEvidence.repository, branch: repositoryEvidence.branch, file: workflow.path, workflow: `${repositoryEvidence.repository}@${repositoryEvidence.branch}:${workflow.path}#${job.job}`,
   })));
 }
 
@@ -140,9 +141,10 @@ function scopedWrites(writes: readonly ToolGrant[], repositoryScope: RepositoryS
   return writes.filter(grant => grant.resources.repository?.includes(repositoryScope.repository) && grant.resources.branch?.includes(repositoryScope.branch));
 }
 
+/** The agent decides what a job runs when it can write a file the job executes, or the workflow file that defines the job. */
 function controlledWorkflow(workflowSignal: WorkflowSignal, writes: readonly ToolGrant[]): ControlledWorkflow {
   const paths = scopedWrites(writes, workflowSignal).filter(grant => !grant.arguments.content).flatMap(grant =>
-    (grant.resources.path ?? []).filter((path): path is string => typeof path === 'string' && workflowSignal.executed.includes(path)));
+    (grant.resources.path ?? []).filter((path): path is string => typeof path === 'string' && (path === workflowSignal.file || workflowSignal.executed.includes(path))));
   return { item: workflowSignal, paths: [...new Set(paths)] };
 }
 
@@ -181,14 +183,17 @@ function definitionCheck(writes: readonly ToolGrant[], { disabled, evidence }: E
     summary: 'The agent can request workflow or local action definition changes. Provider workflow-write rights, triggers and protections require verification.' };
 }
 
-async function executionCheck(paths: ExecutionPaths, assessors: WorkflowIdentityAssessors | undefined, signal: AbortSignal): Promise<Check> {
+async function executionCheck(paths: ExecutionPaths, { subject, writes, assessors, signal }: {
+  subject: string; writes: readonly ToolGrant[]; assessors: WorkflowIdentityAssessors | undefined; signal: AbortSignal;
+}): Promise<Check> {
   const reported = reportedWorkflows(paths);
   const assessed = await assessWorkflowIdentities(reported, provider => assessorFor(assessors, provider), signal);
   const identityPath = (workflowSignal: WorkflowSignal) => formatWorkflowIdentityPath(workflowSignal, assessed.assessments);
   const path = workflowPath(paths.controlled, reported, identityPath);
   const status = executionStatus(paths);
+  const graph = workflowAuthorityGraph({ subject, writes, signals: paths.signals, controlled: paths.controlled, assessments: assessed.assessments });
   return { status, severity: status === 'clear' ? 'info' : paths.risky.length ? 'high' : 'warning',
-    summary: executionSummary(paths), evidence: [...paths.evidence, ...assessed.evidence], path,
+    summary: executionSummary(paths), evidence: [...paths.evidence, ...assessed.evidence], path, graph,
     limitations: executionLimits(paths, status, assessed.limitations) };
 }
 
@@ -221,16 +226,40 @@ function executionSummary({ disabled, inert, controlled, risky }: ExecutionPaths
   return 'Repository writes may affect executable CI inputs; absence of a recognized workflow pattern does not establish safety.';
 }
 
+/** The first controlled file and job in words, then everything the controlled jobs hold. */
 function controlSummary(controlled: ControlledWorkflow[]): string {
-  const requested = new Set(controlled.flatMap(({ item }) => item.identities.flatMap(reference => reference.identity
-    ? [reference.identity] : reference.staticKey ? [`a long-lived ${reference.provider} key from ${reference.staticKey}`] : [])));
-  if (requested.size) return `Potential escalation: a privileged workflow job runs an agent-writable file and requests ${[...requested].join(', ')}. Triggers and protections still need verification.`;
-  return 'Potential escalation: a workflow references an agent-writable script and privileged credentials or OIDC. Triggers and protections still need verification.';
+  const { item, paths } = controlled[0]!;
+  const path = paths.find(candidate => candidate === item.file) ?? paths[0]!;
+  const trigger = item.events.length ? ` on ${listed(item.events)}` : '';
+  const control = path === item.file ? `${path}, which defines the ${item.job} job and runs${trigger}` : `${path}, which the ${item.job} job in ${item.file} runs${trigger}`;
+  const more = controlled.length > 1 ? ` and ${controlled.length - 1} more workflow ${controlled.length === 2 ? 'job is' : 'jobs are'} affected` : '';
+  return `Potential escalation: the agent can edit ${control}${more}. ${holdings(controlled)}. Triggers and protections still need verification.`;
 }
 
-function executionLimits({ inert, fixedContent, blockers }: ExecutionPaths, status: PreflightCheck['status'], identityLimits: string[]): string[] {
+function holdings(controlled: ControlledWorkflow[]): string {
+  const several = controlled.length > 1;
+  const items = controlled.map(entry => entry.item);
+  const secrets = [...new Set(items.flatMap(item => item.secrets.map(name => `secrets.${name}`)))];
+  const identities = [...new Set(items.flatMap(item => item.identities.flatMap(reference => reference.identity
+    ? [reference.identity] : reference.staticKey ? [`a long-lived ${reference.provider} key from ${reference.staticKey}`] : [])))];
+  const writes = [...new Set(items.flatMap(item => item.tokenWrites))].filter(name => name !== 'id-token');
+  // `id-token` is how a job signs in to a cloud: say so only when the workflow does not name the identity it gets.
+  const unnamed = items.some(item => item.tokenWrites.includes('id-token') && !item.identities.some(reference => reference.oidc));
+  const held = [secrets.length ? `${several ? 'read' : 'reads'} ${listed(secrets)}` : '',
+    identities.length ? `${several ? 'request' : 'requests'} ${listed(identities)}` : '',
+    unnamed ? 'can sign in to a cloud with id-token: write' : '', writes.length ? `can write ${listed(writes)} with ${several ? 'their' : 'its'} GitHub token` : ''].filter(Boolean);
+  return `${several ? 'Those jobs' : 'That job'} ${held.length ? listed(held) : `${several ? 'hold' : 'holds'} stored credentials`}`;
+}
+
+function listed(values: readonly string[]): string {
+  const shown = values.length > 4 ? [...values.slice(0, 3), `${values.length - 3} more`] : [...values];
+  return shown.length > 1 ? `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}` : shown[0] ?? '';
+}
+
+function executionLimits({ inert, controlled, fixedContent, blockers }: ExecutionPaths, status: PreflightCheck['status'], identityLimits: string[]): string[] {
   const limits = ['Trigger filters, workflow expressions, script contents, environment approvals and custom OIDC subject claims are not fully resolved.'];
   if (inert) limits.push('Clear covers execution of agent-writable files by inspected workflows. It does not cover data read by scripts, publication of written content, workflows on other branches or later workflow changes.');
+  if (controlled.some(({ item, paths }) => paths.includes(item.file))) limits.push('GitHub accepts a change to a workflow file only from a credential with workflow write access. Whether the agent\'s credential has it was not checked.');
   if (fixedContent) limits.push('Fixed content grants do not establish arbitrary script control; allowed content has not been analyzed.');
   if (status === 'unknown' || status === 'finding') limits.push(...blockers);
   return [...new Set([...limits, ...identityLimits])];

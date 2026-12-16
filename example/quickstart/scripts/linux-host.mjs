@@ -3,9 +3,10 @@
 // same Docker daemon, exactly as on a Linux host. Usage: node scripts/linux-host.mjs <entry.js> [args]
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, sep } from 'node:path';
+import { ensureRunJournalDirectory, localRunHistory } from '@intelligent-iterations/ii-agent-runtime/telemetry';
 // Built by npm run quickstart before this script runs, like the entry point it starts.
 import { containerEnvironment, createProgress, painter, terminalMode } from '../dist/src/terminal-style.js';
 
@@ -17,9 +18,10 @@ if (!entryPoint) throw Error('Usage: node scripts/linux-host.mjs <entry.js> [arg
 // DOCKER_SHARED_DIRS (colon-separated) lists directories you added to Docker's file sharing yourself.
 const home = realpathSync(homedir());
 const roots = [home, ...(process.env.DOCKER_SHARED_DIRS ?? '').split(':').filter(path => isAbsolute(path) && existsSync(path)).map(path => realpathSync(path))];
+const isShared = real => roots.some(root => real === root || real.startsWith(root + sep));
 const shared = (path, what) => {
   const real = realpathSync(path);
-  if (roots.some(root => real === root || real.startsWith(root + sep))) return real;
+  if (isShared(real)) return real;
   console.error(`${what} ${real} is outside your home directory. Docker Desktop and Colima share only your home directory with their VM ` +
     `by default: move it under ${home}, or add its directory to Docker's file sharing and to DOCKER_SHARED_DIRS.`);
   process.exit(1);
@@ -55,14 +57,41 @@ catch {
 
 // --mount fails on a missing source instead of creating an empty directory in Docker's VM. Fields are CSV-quoted.
 const bind = (source, target) => `type=bind,"source=${source.replaceAll('"', '""')}","target=${target.replaceAll('"', '""')}"`;
-const tmp = join(projectDirectory, '.linux-host-tmp');
-mkdirSync(tmp, { recursive: true });
+removeAbandonedDirectories();
+// A fresh directory per run: Docker's VM can still see one of the same name as deleted right after the last run removed it.
+const tmp = mkdtempSync(join(projectDirectory, '.linux-host-tmp-'));
 const docker = ['run', '--rm', '--network', 'host', '--cap-add', 'NET_ADMIN', '--cap-add', 'NET_RAW',
   '--volume', '/var/run/docker.sock:/var/run/docker.sock',
   // The container has no terminal: it learns from here whether to style its output and show progress.
   ...containerEnvironment(process.env, { stdout: process.stdout, stderr: process.stderr }), '--mount', bind(projectDirectory, projectDirectory), '--workdir', projectDirectory, '--env', `TMPDIR=${tmp}`];
 // Docker mounts parents before children, so a linked package that contains the project stays read-only around it.
 for (const path of linked) docker.push('--mount', `${bind(path, path)},readonly`);
+docker.push(...historyArguments());
 try { run('docker', [...docker, image, 'node', entryPoint, ...args]); }
 catch (error) { process.exitCode = typeof error.status === 'number' ? error.status : 1; }
 finally { rmSync(tmp, { recursive: true, force: true }); }
+
+// The run history stays on this machine, where the console reads it: the container writes to it at the same path.
+// II_RUNTIME_HISTORY_DISABLED=1 or a history directory Docker cannot share means the run keeps none.
+function historyArguments() {
+  const disabled = ['--env', 'II_RUNTIME_HISTORY_DISABLED=1'];
+  try {
+    const directory = localRunHistory(projectDirectory);
+    if (!directory) return disabled;
+    ensureRunJournalDirectory(directory);
+    const real = realpathSync(directory);
+    if (!isShared(real)) throw Error('The run history directory is not shared with Docker');
+    return ['--mount', bind(real, real), '--env', `II_RUNTIME_HISTORY_DIR=${real}`];
+  } catch {
+    process.emitWarning('Could not mount local run history.', { code: 'RUN_HISTORY_WRITE_FAILED' });
+    return disabled;
+  }
+}
+
+/** A run stopped with Ctrl-C leaves its temporary directory behind. One a day old belongs to no run still going. */
+function removeAbandonedDirectories() {
+  for (const name of readdirSync(projectDirectory).filter(entry => entry.startsWith('.linux-host-tmp-'))) {
+    const directory = join(projectDirectory, name);
+    if (Date.now() - lstatSync(directory, { throwIfNoEntry: false })?.mtimeMs > 86_400_000) rmSync(directory, { recursive: true, force: true });
+  }
+}

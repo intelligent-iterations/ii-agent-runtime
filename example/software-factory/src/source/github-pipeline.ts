@@ -136,8 +136,9 @@ async function checkoutRepository({ target, base, read }: {
   } catch (error) { await dispose().catch(() => undefined); throw error; }
 }
 
-const decision = (authorizationResult: { decision: { allowed: boolean; reason: string; subjectId: string }; evidence: { currentInputDigest: string; subjectId: string } }) =>
-  ({ allowed: authorizationResult.decision.allowed, reason: authorizationResult.decision.reason, decision: authorizationResult.decision, subjectId: authorizationResult.evidence.subjectId, inputDigest: authorizationResult.evidence.currentInputDigest });
+const decision = (authorizationResult: { decision: { allowed: boolean; reason: string; subjectId: string }; evidence: { currentInputDigest: string; subjectId: string; actorId: string } }) =>
+  ({ allowed: authorizationResult.decision.allowed, reason: authorizationResult.decision.reason, decision: authorizationResult.decision, subjectId: authorizationResult.evidence.subjectId,
+    actorId: authorizationResult.evidence.actorId, inputDigest: authorizationResult.evidence.currentInputDigest });
 
 /** A task filed as an issue in the control repository whose workflow `run` is executing, naming the repository to change. */
 export function githubIssueIntake(compiled: CompiledFactoryRuntime, options: { api: GitHubApi; run: ActionsIdentity; event: unknown;

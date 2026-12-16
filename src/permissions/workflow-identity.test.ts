@@ -42,7 +42,7 @@ function session(paths: string[], workflows: string[], options: { identity?: Wor
 }
 async function execution(paths: string[], workflows: string[], options: Parameters<typeof session>[2] = {}) {
   const { tools, inspector } = session(paths, workflows, options);
-  const report = await preflightTools(tools, { signal: new AbortController().signal, inspectors: [inspector] });
+  const report = await preflightTools(tools, { record: false, signal: new AbortController().signal, inspectors: [inspector] });
   return { report, tools, check: report.checks.find(item => item.id === 'github.workflow-execution')! };
 }
 function assessor(requests: WorkflowIdentityRequest[], trust: 'admits' | 'excludes' | 'unknown' = 'admits'): WorkflowIdentityAssessor {
@@ -152,7 +152,7 @@ for (const example of unclear) test(`clear is not inferred: ${example.name}`, as
 
 test('definition grants include local actions', async () => {
   const { tools, inspector } = session(['.github/actions/deploy/action.yml'], [deploy()]);
-  const report = await preflightTools(tools, { signal: new AbortController().signal, inspectors: [inspector] });
+  const report = await preflightTools(tools, { record: false, signal: new AbortController().signal, inspectors: [inspector] });
   assert.equal(report.checks.find(item => item.id === 'github.workflow-definition')!.status, 'unknown');
 });
 

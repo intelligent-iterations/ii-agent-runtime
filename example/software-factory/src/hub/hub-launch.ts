@@ -1,18 +1,24 @@
 import { createPipeline, type FactoryPipelineAdapters } from '../execution/factory-pipeline.js';
 import type { ActionsIdentity } from '../intake/github-authorization.js';
 import { cloudEnvironment } from '../execution/cloud-environment.js';
-import { constants, closeSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync, readdirSync, statSync } from 'node:fs';
+import { constants, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createGitHubApi, getRecord, record, type GitHubApi } from '../github/github-api.js';
-import { saveConfigurationArtifact } from '@intelligent-iterations/ii-agent-runtime/runtime';
+import { localRunHistory, saveConfigurationArtifact } from '@intelligent-iterations/ii-agent-runtime/runtime';
+import { hasOtlpEndpoint } from '@intelligent-iterations/ii-agent-runtime/telemetry';
 import { dockerTofuTarget, openshellTarget, executionServices, type DockerWorkerOperations, type ExecutionTarget } from '@intelligent-iterations/ii-agent-runtime/pipeline';
 import { HUB_ARTIFACT_FOLDER, HUB_LAYOUT_VARIABLE, validateHubManifest, type HubManifest } from './hub-files.js';
 import { compileHubPolicy, hubLaunchSettings, type HubLaunchSettings } from './hub-policy.js';
 import { checkFailedMessage, explainRefusal, finishedMessage, missingBaseMessage, missingTargetMessage, notInstalledMessage } from './hub-messages.js';
 import type { PipelineEvent, PipelineOutcome, PipelineTask } from '../execution/pipeline-ports.js';
-import type { CompiledFactoryRuntime } from '../runtime.js';
+import type { CompiledFactoryRuntime, FactoryTelemetry } from '../runtime.js';
 import { hubRequestReader, parseTargetRepository } from '../intake/hub-issue-form.js';
 import { hubLayout, PRODUCT_NAME, type HubLayout } from './hub-layout.js';
+
+/** The package's own directory, which names its run history: the console reads it with no flags. */
+const PACKAGE_DIRECTORY = join(import.meta.dirname, '..', '..');
+/** The run's journal inside its evidence, laid out as the run history `ii-agent-runtime console --history` opens. */
+const EVIDENCE_HISTORY_FOLDER = 'run-history';
 
 function required(workflowEnvironment: NodeJS.ProcessEnv, name: string): string {
   const value = workflowEnvironment[name];
@@ -57,6 +63,8 @@ interface HubLaunch {
   hub: ActionsIdentity;
   layout: HubLayout;
   secrets: { codeHostKey: string; modelKey: string };
+  /** The OpenTelemetry collector settings, taken out of the environment at launch; absent without an endpoint. */
+  collector: Record<string, string> | undefined;
   api: GitHubApi;
   event: Record<string, unknown>;
   issueNumber: number;
@@ -77,7 +85,7 @@ export async function launchFromHub(workflowEnvironment: NodeJS.ProcessEnv = pro
   const request = await requestedLaunch(launch);
   if (!request) return;
   const evidence = createEvidenceDirectory(launch.env, request);
-  const launchResult = await runRequestedIssue(launch, request, evidence);
+  const launchResult = await runRequestedIssue(launch, withRetainedHistory(request, evidence), evidence);
   await reportOutcome(launch, request.target, launchResult);
   writeRunEvidence(launch.env, evidence.artifact, { report: launchResult.report, maxBytes: request.settings.evidence.maxBytes });
   if (launchResult.failed) throw Error('Agent launch failed; inspect the bounded run evidence.');
@@ -87,11 +95,12 @@ function hubLaunch(workflowEnvironment: NodeJS.ProcessEnv, adapters: HubLaunchAd
   const hub = hubLaunchIdentity(workflowEnvironment);
   const layout = hubLayout(required(workflowEnvironment, HUB_LAYOUT_VARIABLE));
   const { githubToken, ...secrets } = takeSecrets(workflowEnvironment);
+  const collector = takeCollectorSettings(workflowEnvironment);
   const api = (adapters.github?.createGitHubApi ?? createGitHubApi)({ credential: () => githubToken, maxRequests: 200 });
   const event = readEvent(required(workflowEnvironment, 'GITHUB_EVENT_PATH'));
   const issueNumber = Number(record(event.issue).number);
   const runUrl = `https://github.com/${hub.repository}/actions/runs/${hub.runId}`;
-  return { env: workflowEnvironment, adapters, hub, layout, api, secrets, event, issueNumber, runUrl };
+  return { env: workflowEnvironment, adapters, hub, layout, api, secrets, collector, event, issueNumber, runUrl };
 }
 
 function takeSecrets(workflowEnvironment: NodeJS.ProcessEnv): HubLaunch['secrets'] & { githubToken: string } {
@@ -104,6 +113,20 @@ function takeSecrets(workflowEnvironment: NodeJS.ProcessEnv): HubLaunch['secrets
   return { githubToken, codeHostKey, modelKey };
 }
 
+/**
+ * Takes the standard OTEL_EXPORTER_OTLP_* settings out of the environment, as the secrets are, so a collector
+ * credential reaches no process the run starts. Unset workflow values arrive empty and are dropped.
+ */
+function takeCollectorSettings(workflowEnvironment: NodeJS.ProcessEnv): Record<string, string> | undefined {
+  const settings: Record<string, string> = {};
+  for (const name of Object.keys(workflowEnvironment).filter(name => name.startsWith('OTEL_EXPORTER_OTLP_'))) {
+    const value = workflowEnvironment[name];
+    if (value) settings[name] = value;
+    delete workflowEnvironment[name];
+  }
+  return hasOtlpEndpoint(settings) ? settings : undefined;
+}
+
 async function requestedLaunch(launch: HubLaunch): Promise<RequestedLaunch | undefined> {
   const { hub, layout, api, event } = launch;
   const manifest = await readHubManifest(launch);
@@ -113,10 +136,19 @@ async function requestedLaunch(launch: HubLaunch): Promise<RequestedLaunch | und
     return;
   }
   const policy = await hubFile(api, { repository: hub.repository, path: layout.policyPath, revision: hub.workflowSha });
-  const compiled = compileHubPolicy(policy, manifest, { target, telemetryFile: launch.env.II_TELEMETRY_FILE });
+  const compiled = compileHubPolicy(policy, manifest, { target, telemetry: launchTelemetry(launch.env, launch.collector) });
   const settings = hubLaunchSettings(policy);
   if (!matchesLaunchEvent(event, compiled.configuration.launchPolicy)) return;
   return { manifest, target, compiled, settings, current: await currentPolicy(launch, { manifest, target }) };
+}
+
+/**
+ * The JSONL summary goes where `II_TELEMETRY_FILE` says; the journal goes to the run history unless that is turned off,
+ * and with collector settings it is also sent to that OpenTelemetry collector when the run ends.
+ */
+function launchTelemetry(workflowEnvironment: NodeJS.ProcessEnv, collector: Record<string, string> | undefined): FactoryTelemetry {
+  return { file: workflowEnvironment.II_TELEMETRY_FILE, history: localRunHistory(PACKAGE_DIRECTORY, workflowEnvironment) ?? false,
+    ...(collector ? { collector } : {}) };
 }
 
 async function readHubManifest({ hub, api, layout }: HubLaunch): Promise<HubManifest> {
@@ -147,6 +179,17 @@ function createEvidenceDirectory(workflowEnvironment: NodeJS.ProcessEnv, { compi
   const artifact = saveConfigurationArtifact(evidenceParentDirectory, compiled.runtime.configuration);
   writeFileSync(join(artifact, 'application.json'), compiled.canonical, { flag: 'wx', mode: 0o600 });
   return { artifact, runnerTemp };
+}
+
+/**
+ * With `artifacts.runHistory` the run's journal is written into the evidence folder, which the workflow already uploads.
+ * Without it the journal stays in this machine's run history. A hub that turned run history off keeps none either way.
+ */
+function withRetainedHistory(request: RequestedLaunch, { artifact }: EvidenceDirectory): RequestedLaunch {
+  const { compiled, settings } = request;
+  if (!settings.evidence.runHistory || !compiled.telemetry.history) return request;
+  const history = { directory: join(artifact, EVIDENCE_HISTORY_FOLDER) };
+  return { ...request, compiled: { ...compiled, telemetry: { ...compiled.telemetry, history } } };
 }
 
 function boundExecutionTarget(launch: HubLaunch, compiled: CompiledFactoryRuntime, runnerTemp: string): ExecutionTarget | undefined {
@@ -207,12 +250,25 @@ async function reportOutcome(launch: HubLaunch, target: string, { report, starte
   else if (report.status !== 'denied') await comment(launch, checkFailedMessage(launch.runUrl));
 }
 
+function folderBytes(directory: string): number {
+  if (!existsSync(directory)) return 0;
+  return readdirSync(directory, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
+    .reduce((sum, entry) => sum + statSync(join(entry.parentPath, entry.name)).size, 0);
+}
+
 function writeRunEvidence(workflowEnvironment: NodeJS.ProcessEnv, artifact: string, { report, maxBytes }: {
   report: Record<string, unknown>; maxBytes: number;
 }): void {
   writeFileSync(join(artifact, 'run.json'), JSON.stringify(report, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-  const size = readdirSync(artifact).reduce((sum, name) => sum + statSync(join(artifact, name)).size, 0);
-  if (size > maxBytes) throw Error('Run evidence exceeds artifact budget');
+  const journal = join(artifact, EVIDENCE_HISTORY_FOLDER);
+  const journalBytes = folderBytes(journal);
+  const evidenceBytes = folderBytes(artifact) - journalBytes;
+  if (evidenceBytes > maxBytes) throw Error('Run evidence exceeds artifact budget');
+  if (evidenceBytes + journalBytes > maxBytes) {
+    // The journal is extra: one that does not fit is left out, and the run's own result stands.
+    rmSync(journal, { recursive: true });
+    console.log(`::warning::This run's journal was not kept: it would take the evidence past artifacts.maxBytes (${maxBytes}).`);
+  }
   const output = required(workflowEnvironment, 'GITHUB_OUTPUT');
   if (/[\r\n]/.test(artifact)) throw Error('Unsafe artifact output');
   writeFileSync(output, `artifact_directory=${artifact}\n`, { flag: 'a' });

@@ -1,6 +1,6 @@
 module ii-runtime-deployment-emulator-test
 
-go 1.26.10
+go 1.26.12
 
 require github.com/gravel-project/gravel v0.10.3
 

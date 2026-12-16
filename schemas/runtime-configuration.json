@@ -184,6 +184,10 @@
         }
       }
     },
+    "history": {
+      "description": "Whether the SDK keeps this runtime's runs in the local run history. Defaults to true.",
+      "type": "boolean"
+    },
     "limits": {
       "type": "object", "additionalProperties": false,
       "required": ["enabled", "maxConcurrent", "maxRunsPerSubject", "maxRunsPerMonth", "timeoutMinutes", "maxModelRequests", "maxInputTokensPerRequest", "maxOutputTokensPerRequest", "maxModelCostMicrousdPerRun", "maxCostMicrousdPerMonth", "inputMicrousdPerMillionTokens", "outputMicrousdPerMillionTokens", "computeMicrousdPerMinute"],
