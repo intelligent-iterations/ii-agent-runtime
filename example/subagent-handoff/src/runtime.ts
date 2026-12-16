@@ -1,4 +1,4 @@
-import { createGrant, telemetryToFile, type InvocationCatalog, type InvocationScalar,
+import { createGrant, runTelemetry, type InvocationCatalog, type InvocationScalar,
   type ToolDefinition } from '@intelligent-iterations/ii-agent-runtime/runtime';
 import { HANDOFF_EVENT, handoffToCoderTool } from './handoff/handoff-to-coder-tool.js';
 import { listFilesTool } from './workspace/list-files-tool.js';
@@ -27,6 +27,8 @@ export interface HandoffRuntimeOptions {
   files: readonly string[];
   testScript: string;
   telemetryFile?: string;
+  /** Run history directory that receives the run's journal, which the local console reads. Omitted means no journal. */
+  history?: string;
   /** Exact files the coder may ever write. Omitted means every project file (the broad setup). */
   coderWritablePaths?: readonly string[];
 }
@@ -56,7 +58,7 @@ export function defineHandoffRuntime(tools: ReadonlyMap<string, ToolDefinition>,
       ? [{ event: HANDOFF_EVENT, fields: { project: { input: 'project' } } }] : [] })),
     grants: [...grants[PLANNER], ...grants[CODER]].map(({ subject, tool, resources, arguments: args }) => ({ subject, tool, resources, arguments: args })),
   };
-  return { grants, catalog, writable: [...writable], telemetry: telemetryToFile(runtimeOptions.telemetryFile) };
+  return { grants, catalog, writable: [...writable], telemetry: runTelemetry({ file: runtimeOptions.telemetryFile, history: runtimeOptions.history }) };
 }
 
 /** The supervisor activates exactly the agents whose declared invokers match an event. */

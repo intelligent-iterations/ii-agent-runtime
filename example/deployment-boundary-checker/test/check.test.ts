@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createGrant, defineTool } from '@intelligent-iterations/ii-agent-runtime/runtime';
+import { listRunHistory, readRunHistory } from '@intelligent-iterations/ii-agent-runtime/telemetry';
 import { githubContents } from '@intelligent-iterations/ii-agent-runtime/tools';
 import { loadAgent, singleScope, type AgentGrants } from '../src/grants/agent-grants.js';
 import { gcpServiceAccounts } from '../src/evidence/service-account-evidence.js';
@@ -163,6 +164,44 @@ test('the comparison shows the change narrowing makes', async () => {
   assert.match(text, /Narrowing the grants changed the result: FINDING -> CLEAR\./);
 });
 
+test('each check is a run in the history the console reads: evidence reads, the preflight report and the admission decision', () => withGcpReader(async tokenFile => {
+  const history = mkdtempSync(join(tmpdir(), 'boundary-history-'));
+  try {
+    const checked = async (name: string) => {
+      const agent = await loadAgent(join(root, `fixtures/functions/agents/${name}.ts`));
+      return checkBoundary({ agent, workflows: localWorkflows(workflows, singleScope(agent)), telemetry: { history },
+        workflowIdentity: { gcp: gcpServiceAccounts(tokenFile, new Set(), recordedGcp()) } });
+    };
+    const results = [await checked('broad'), await checked('restricted')];
+    const runs = listRunHistory(history).runs.reverse();
+    assert.deepEqual(runs.map(run => [run.runtime, run.status]), [['deployment-boundary-check', 'denied'], ['deployment-boundary-check', 'succeeded']]);
+    // A preflight-only runtime: no agent harness or worker, and a configuration digest for each grants file's definition.
+    for (const run of runs) assert.deepEqual([run.harness, run.worker, /^sha256:[0-9a-f]{64}$/.test(run.configurationDigest)], [undefined, undefined, true]);
+    assert.notEqual(runs[0]!.configurationDigest, runs[1]!.configurationDigest);
+    const [blocked, admitted] = runs.map(run => readRunHistory(run.runId, history)!.events);
+    const types = (events: typeof blocked) => events!.map(event => `${event.source}:${event.type}`);
+    const read = ['evidence:github.workflows.started', 'evidence:github.workflows.completed'];
+    assert.deepEqual(types(blocked), [...read, 'evidence:gcp.identity.started', 'evidence:gcp.identity.completed',
+      'evidence:gcp.identity.started', 'evidence:gcp.identity.completed', 'runtime:preflight.completed', 'runtime:admission.denied']);
+    assert.deepEqual(types(admitted), [...read, 'runtime:preflight.completed', 'runtime:tools.admitted']);
+
+    const event = (events: typeof blocked, type: string) => events!.find(item => item.type === type)!.data;
+    assert.deepEqual(event(blocked, 'github.workflows.completed'), { id: 'read-1', repository: 'acme/functions', branch: 'main',
+      source: results[0]!.inspected[0]!.source, workflows: 1, complete: true });
+    assert.deepEqual(event(blocked, 'gcp.identity.completed'), { id: 'read-2', provider: 'gcp', identity: prod,
+      workflow: 'acme/functions@main:.github/workflows/deploy.yml#functions', trust: 'admits', potentialAuthority: 0, declaredAuthority: 1 });
+    // The report exactly as the runtime produced it, then admission's own decision on it.
+    assert.deepEqual(event(blocked, 'preflight.completed'), JSON.parse(JSON.stringify(results[0]!.report)));
+    assert.deepEqual(event(admitted, 'preflight.completed'), JSON.parse(JSON.stringify(results[1]!.report)));
+    const denial = event(blocked, 'admission.denied');
+    assert.deepEqual([denial.subject, denial.reason, denial.failedChecks], ['agent:codex', 'PREFLIGHT_REQUIREMENT_UNMET', ['github.workflow-execution']]);
+    const session = event(admitted, 'tools.admitted');
+    assert.deepEqual(session.requiredChecks, results[1]!.report.checks.map(check => check.id));
+    assert.deepEqual(session.grants, JSON.parse(JSON.stringify((await loadAgent(join(root, 'fixtures/functions/agents/restricted.ts'))).grants)));
+    assert.ok(!readFileSync(join(history, runs[0]!.runId, 'events.jsonl'), 'utf8').includes('reader-token-from-file'));
+  } finally { rmSync(history, { recursive: true, force: true }); }
+}));
+
 test('real-world-sized paths list each service account once and stay readable', async () => {
   const result = await check(await loadAgent(join(root, 'fixtures/functions/agents/broad.ts')));
   const jobs = Array.from({ length: 20 }, (_, index) => [`acme/functions@main:.github/workflows/build.yml#job-${index}`,
@@ -178,7 +217,7 @@ const cli = promisify(execFile);
 async function runCli(args: string[], environment: Record<string, string> = {}) {
   try {
     const { stdout, stderr } = await cli(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...args],
-      { cwd: root, env: { PATH: process.env.PATH!, HOME: process.env.HOME!, ...environment }, timeout: 120000 });
+      { cwd: root, env: { PATH: process.env.PATH!, HOME: process.env.HOME!, II_RUNTIME_HISTORY_DISABLED: '1', ...environment }, timeout: 120000 });
     return { code: 0, stdout, stderr };
   } catch (error: any) { return { code: error.code as number, stdout: error.stdout as string, stderr: error.stderr as string }; }
 }

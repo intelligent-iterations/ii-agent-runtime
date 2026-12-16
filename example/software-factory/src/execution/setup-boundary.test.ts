@@ -30,7 +30,7 @@ test('an unconfirmed setup seal prevents grants, gateway creation and agent exec
       return { workspace: '/sandbox', load: async () => { calls.push('load'); }, run: unused, isolate: unused,
         setup: async () => { calls.push('setup'); throw Error('OpenShell setup process cleanup unconfirmed'); } };
     }, close: async () => { calls.push('target-close'); } },
-    harness: { execute: unused }, model: { open: () => { throw Error('unused'); } }, gateway: unused,
+    harness: { execute: unused }, model: () => ({ open: () => { throw Error('unused'); } }), gateway: unused,
     dispose: () => { calls.push('dispose'); },
   };
   const result = await runPipeline(compiled, ports);

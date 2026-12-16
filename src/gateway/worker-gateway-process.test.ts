@@ -50,7 +50,7 @@ async function openComputeGateway(testContext: TestContext, provider: ReturnType
     grants: [createGrant({ subject: 'agent:read', tool, resources: { project: ['project-a'], zone: ['zone-a'] } })],
     context: { executionId: 'test-run', attemptId: 'attempt', inputDigest: 'sha256:test', deadlineMs: Date.now() + 30000, signal: controller.signal },
     resolveCredential: async () => ({ values: { accessToken: key }, expiresAt: Date.now() + 30000 }) });
-  const report = await preflightTools(session, { inspectors: [gcpPermissionPreflight()], signal: controller.signal });
+  const report = await preflightTools(session, { record: false, inspectors: [gcpPermissionPreflight()], signal: controller.signal });
   admitToolSession(session, report);
   const gateway = await openWorkerGateway({ address: '127.0.0.1', grants: [], tools: session, signal: controller.signal,
     model: { respond: async () => { throw Error('No model in this test'); } } });

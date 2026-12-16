@@ -44,7 +44,7 @@ async function checkGitHub(probe: LiveProbe): Promise<void> {
   const evidence = await collector(settings.repository, settings.branch, signal);
   assert.equal(evidence.complete, true);
   const session = githubToolSession(probe, settings);
-  const report = await preflightTools(session, { signal, inspectors: [githubPermissionPreflight(async () => evidence)] });
+  const report = await preflightTools(session, { record: false, signal, inspectors: [githubPermissionPreflight(async () => evidence)] });
   assert.equal(report.checks.find(check => check.id === 'github.workflow-execution')?.status, settings.expected);
   const backingKeyResolutions = probe.resolutions();
   assert.equal(backingKeyResolutions, 0);
@@ -121,7 +121,7 @@ async function checkCloudReport(provider: CloudProvider, session: ReturnType<typ
   inventory: Awaited<ReturnType<ReturnType<typeof cloudEvidence>>>; signal: AbortSignal; expectedIdentity: string;
 }) {
   const inspector = provider === 'gcp' ? gcpPermissionPreflight : provider === 'azure' ? azurePermissionPreflight : awsPermissionPreflight;
-  const report = await preflightTools(session, { signal, inspectors: [inspector(async () => inventory)] });
+  const report = await preflightTools(session, { record: false, signal, inspectors: [inspector(async () => inventory)] });
   const id = provider === 'gcp' ? 'gcp.startup-code' : provider === 'azure' ? 'azure.managed-execution' : 'aws.lambda-code-role';
   const check = report.checks.find(item => item.id === id)!;
   assert.equal(check.status, 'unknown');

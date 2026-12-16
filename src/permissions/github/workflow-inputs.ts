@@ -1,6 +1,7 @@
 import { posix } from 'node:path';
 import { parseDocument } from 'yaml';
 import { stepIdentities, type WorkflowIdentityReference } from '../workflow-identities.js';
+import { workflowEvents } from '../workflow-values.js';
 
 export interface WorkflowJobSignal {
   job: string;
@@ -12,6 +13,12 @@ export interface WorkflowJobSignal {
   /** Every string value in the job and workflow-level settings, for literal path references. */
   text: string[];
   identities: WorkflowIdentityReference[];
+  /** The events that start the workflow, such as `push`. */
+  events: string[];
+  /** Names of the stored secrets the job can read, never their values. */
+  secrets: string[];
+  /** Write permissions of the job's own GitHub token, such as `id-token`, or `all`. */
+  tokenWrites: string[];
   /** Literal environment name; null when the environment is an expression. */
   environment?: string | null;
 }
@@ -43,6 +50,13 @@ function referencesSecret(workflowValue: unknown): boolean {
   if (typeof workflowValue === 'string') return /\$\{\{[^}]*\bsecrets\s*(?:\.|\[)/.test(workflowValue);
   if (Array.isArray(workflowValue)) return workflowValue.some(referencesSecret);
   return record(workflowValue) && Object.values(workflowValue).some(referencesSecret);
+}
+/** Secret names used in expressions, as `secrets.NAME` or `secrets['NAME']`. */
+function secretNames(workflowValue: unknown): string[] {
+  const names = strings(workflowValue).flatMap(text => [...text.matchAll(/\$\{\{([\s\S]*?)\}\}/g)])
+    .flatMap(expression => [...expression[1]!.matchAll(/\bsecrets\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_]*)|\[\s*'([A-Za-z_][A-Za-z0-9_]*)'\s*\])/g)])
+    .map(match => (match[1] ?? match[2])!);
+  return [...new Set(names)];
 }
 function strings(value: unknown, stringValues: string[] = []): string[] {
   if (typeof value === 'string') stringValues.push(value);
@@ -116,7 +130,7 @@ function workflowDocument(content: string): WorkflowDocument | undefined {
 }
 
 function unrecognizedJob(job: string): WorkflowJobSignal {
-  return { job, executesCode: false, privileged: false, unsupported: true, executed: [], text: [], identities: [] };
+  return { job, executesCode: false, privileged: false, unsupported: true, executed: [], text: [], identities: [], events: [], secrets: [], tokenWrites: [] };
 }
 
 function inspectJob(id: string, rawJob: unknown, scope: WorkflowScope): WorkflowJobSignal {
@@ -128,6 +142,7 @@ function inspectJob(id: string, rawJob: unknown, scope: WorkflowScope): Workflow
   for (const step of steps) inspectStep(step, { job, scope }, signals);
   return { job: id, executesCode: steps.some(executesCode), privileged: isPrivileged(job, scope.value),
     unsupported: signals.unsupported, executed: [...new Set(signals.executed)], text: [...scope.shared, ...strings(job)],
+    events: Object.keys(workflowEvents(scope.value.on)), secrets: secretNames([scope.value.env, job.env, job.steps]), tokenWrites: tokenWrites(job, scope.value),
     identities: signals.identities, ...(environment === undefined ? {} : { environment }) };
 }
 
@@ -140,10 +155,15 @@ function jobEnvironment(environmentDeclaration: unknown): string | null | undefi
   return literal(record(environmentDeclaration) ? environmentDeclaration.name : environmentDeclaration) ?? null;
 }
 
-function isPrivileged(job: WorkflowDocument, workflow: WorkflowDocument): boolean {
+function tokenWrites(job: WorkflowDocument, workflow: WorkflowDocument): string[] {
   // Job-level permissions replace workflow permissions. Credentials remain local to each job.
   const permissions = Object.hasOwn(job, 'permissions') ? job.permissions : workflow.permissions;
-  return permissions === 'write-all' || (record(permissions) && Object.values(permissions).includes('write'))
+  if (permissions === 'write-all') return ['all'];
+  return record(permissions) ? Object.keys(permissions).filter(name => permissions[name] === 'write') : [];
+}
+
+function isPrivileged(job: WorkflowDocument, workflow: WorkflowDocument): boolean {
+  return tokenWrites(job, workflow).length > 0
     || referencesSecret(workflow.env) || referencesSecret(job.env) || referencesSecret(job.steps);
 }
 

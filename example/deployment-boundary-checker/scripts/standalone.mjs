@@ -14,8 +14,9 @@ const example = fileURLToPath(new URL('../', import.meta.url));
 // If npm needs Git, it never reads the system Git config or asks a credential helper (no keychain prompts).
 const environment = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: '' };
 const run = (command, args, cwd) => execFileSync(command, args, { cwd, env: environment, stdio: 'inherit', timeout: 600000 });
-// The compiled CLI reads GitHub through the tests' recorded responses, so a placeholder token is enough.
-const recorded = { ...environment, GITHUB_TOKEN: 'recorded-responses-need-no-token' };
+// The compiled CLI reads GitHub through the tests' recorded responses, so a placeholder token is enough. These checks
+// are tests, so the copy's CLI runs keep no run history.
+const recorded = { ...environment, GITHUB_TOKEN: 'recorded-responses-need-no-token', II_RUNTIME_HISTORY_DISABLED: '1' };
 delete recorded.GITHUB_RECORD;
 // Build output, installed packages, local settings and test leftovers stay behind, as in a fresh copy.
 const local = new Set(['node_modules', 'dist', '.env']);

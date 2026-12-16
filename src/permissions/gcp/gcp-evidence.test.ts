@@ -24,7 +24,7 @@ test('GCP collects only granted instances and retains identity evidence without 
   assert.equal(inventory.resources[0]?.executionIdentity, 'worker@test-project.iam.gserviceaccount.com');
   assert.ok(!JSON.stringify(inventory).includes('discard-this'));
   assert.ok(!JSON.stringify(inventory).includes('private-reader-key'));
-  const report = await preflightTools(session, { inspectors: [gcpPermissionPreflight(collect)], signal: input.signal });
+  const report = await preflightTools(session, { record: false, inspectors: [gcpPermissionPreflight(collect)], signal: input.signal });
   const check = report.checks.find(item => item.id === 'gcp.startup-code')!;
   assert.equal(check.status, 'unknown');
   assert.ok(check.path.some(item => item.includes('worker@test-project')));
@@ -46,7 +46,7 @@ test('GCP automatically assesses the reached service account on the exact instan
     assert.equal(accessTuple.fullResourceName, '//compute.googleapis.com/projects/test-project/zones/us-central1-a/instances/worker');
     return Response.json({ accessTuple, overallAccessState: accessTuple.permission === 'compute.instances.delete' ? decision : 'CANNOT_ACCESS' });
   } });
-  const inspect = () => preflightTools(session, { signal: input.signal, inspectors: [gcpPermissionPreflight(collect)] });
+  const inspect = () => preflightTools(session, { record: false, signal: input.signal, inspectors: [gcpPermissionPreflight(collect)] });
   const report = await inspect();
   const check = report.checks.find(item => item.id === 'gcp.startup-code')!;
   assert.equal(check.status, 'finding');
@@ -55,7 +55,7 @@ test('GCP automatically assesses the reached service account on the exact instan
   assert.throws(() => admitToolSession(session, report), /PREFLIGHT_REQUIREMENT_UNMET/);
   const alreadyGranted = authorityTestSession('gcp', ['compute.instances.setMetadata', 'compute.instances.reset', 'compute.instances.delete'],
     { project: ['test-project'], zone: ['us-central1-a'], instance: ['worker'] });
-  const withinGrants = await preflightTools(alreadyGranted.session, { signal: input.signal, inspectors: [gcpPermissionPreflight(collect)] });
+  const withinGrants = await preflightTools(alreadyGranted.session, { record: false, signal: input.signal, inspectors: [gcpPermissionPreflight(collect)] });
   assert.equal(withinGrants.checks.find(item => item.id === 'gcp.startup-code')!.status, 'unknown', 'Authority already granted is not an escalation finding');
   decision = 'UNKNOWN_CONDITIONAL';
   assert.equal((await inspect()).checks.find(item => item.id === 'gcp.startup-code')!.status, 'unknown');

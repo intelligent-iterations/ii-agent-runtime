@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, chmodSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -40,4 +40,12 @@ test('a failed run stays available for local replay and corrupt journal lines ar
   assert.equal(cli('otlp', history.runId, 'constructor').status, 1);
   chmodSync(join(path, 'events.jsonl'), 0o644);
   assert.equal(cli('show', history.runId).status, 1);
+});
+
+test('the starter keeps no run history when runtime.mjs turns it off', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'codex-telemetry-test-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  assert.equal(runtime.history, true);
+  assert.equal(beginStarterRunJournal({ ...runtime, history: false }, { directory }), undefined);
+  assert.deepEqual(readdirSync(directory), []);
 });

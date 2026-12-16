@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { listRunHistory, readRunHistory } from '@intelligent-iterations/ii-agent-runtime/telemetry';
 
 // npm run test:demo: the demo's own command from package.json (same CLI, arguments and grants files), with
 // api.github.com replaced by recorded responses (test/recorded-github.mjs). It needs no network and no token.
@@ -19,14 +20,16 @@ const repository = 'GoogleCloudPlatform/secrets-store-csi-driver-provider-gcp';
 const account = 'gh-e2e-runner@secretmanager-csi-build.iam.gserviceaccount.com';
 
 const execute = promisify(execFile);
-/** Runs the demo command as npm run demo does, and returns its output and every GitHub request it made. */
+/** Runs the demo command as npm run demo does, and returns its output, every GitHub request it made and the runs it recorded. */
 async function runDemo(environment: Record<string, string>) {
   assert.deepEqual(demo.slice(0, 2), ['tsx', 'src/cli.ts'], 'scripts.demo runs the CLI with tsx');
   const directory = mkdtempSync(join(tmpdir(), 'boundary-demo-'));
   const log = join(directory, 'requests.json');
   const telemetryFile = join(directory, 'runs.jsonl');
+  // The run history the console would read, moved out of the user's own.
+  const history = join(directory, 'history');
   const options = { cwd: root, timeout: 120000, env: { PATH: process.env.PATH!, HOME: process.env.HOME!, npm_lifecycle_event: 'demo',
-    GITHUB_REQUEST_LOG: log, II_TELEMETRY_FILE: telemetryFile, ...(record ? { GITHUB_RECORD: '1' } : {}), ...environment } };
+    GITHUB_REQUEST_LOG: log, II_TELEMETRY_FILE: telemetryFile, II_RUNTIME_HISTORY_DIR: history, ...(record ? { GITHUB_RECORD: '1' } : {}), ...environment } };
   try {
     let result: { code: number; stdout: string; stderr: string };
     try {
@@ -34,7 +37,8 @@ async function runDemo(environment: Record<string, string>) {
       result = { code: 0, stdout, stderr };
     } catch (error: any) { result = { code: error.code, stdout: error.stdout, stderr: error.stderr }; }
     const runs = existsSync(telemetryFile) ? readFileSync(telemetryFile, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)) : [];
-    return { ...result, runs, requests: JSON.parse(readFileSync(log, 'utf8')) as string[] };
+    const journals = listRunHistory(history).runs.reverse().map(run => readRunHistory(run.runId, history)!);
+    return { ...result, runs, journals, requests: JSON.parse(readFileSync(log, 'utf8')) as string[] };
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }
 /** The section of the comparison output for one grants file. */
@@ -42,11 +46,19 @@ const section = (stdout: string, label: string) => stdout.slice(stdout.indexOf(`
 
 test('the demo: broad grants reach the keyless GCP e2e job (YES), README only is clear', async () => {
   if (record) assert.ok(process.env.GITHUB_TOKEN, 'Recording reads GitHub: run GITHUB_TOKEN=$(gh auth token) GITHUB_RECORD=1 npm run test:demo');
-  const { code, stdout, stderr, requests, runs } = await runDemo({ GITHUB_TOKEN: record ? process.env.GITHUB_TOKEN! : 'recorded-responses-need-no-token' });
+  const { code, stdout, stderr, requests, runs, journals } = await runDemo({ GITHUB_TOKEN: record ? process.env.GITHUB_TOKEN! : 'recorded-responses-need-no-token' });
   assert.equal(code, 0, stderr);
   assert.deepEqual(runs.map(run => [run.runtime, run.status]), [
     ['deployment-boundary-check', 'denied'], ['deployment-boundary-check', 'succeeded'],
   ]);
+  // Each grants file is its own run in the history the console reads: the workflow read, the report, then admission.
+  assert.deepEqual(journals.map(({ run, events }) => [run.runtime, run.status, events.map(event => `${event.source}:${event.type}`)]), [
+    ['deployment-boundary-check', 'denied', ['evidence:github.workflows.started', 'evidence:github.workflows.completed', 'runtime:preflight.completed', 'runtime:admission.denied']],
+    ['deployment-boundary-check', 'succeeded', ['evidence:github.workflows.started', 'evidence:github.workflows.completed', 'runtime:preflight.completed', 'runtime:tools.admitted']],
+  ]);
+  const workflowsRead = journals[0]!.events[1]!.data;
+  assert.match(String(workflowsRead.source), new RegExp(`^https://api\\.github\\.com/repos/${repository}/commits/[0-9a-f]{40}$`));
+  assert.deepEqual([workflowsRead.repository, workflowsRead.workflows], [repository, 3]);
   assert.match(stdout, /workflow-execution\s+FINDING\s+CLEAR\n/);
   assert.match(stdout, /Preflight admission\s+blocked\s+admitted\n/);
   assert.match(stdout, /Narrowing the grants changed the result: FINDING -> CLEAR\./);
@@ -91,9 +103,10 @@ test('the README shows what the demo prints', async () => {
 });
 
 test('the demo without GITHUB_TOKEN: one plain line that names it and the fix, exit 64, no GitHub calls', async () => {
-  const { code, stdout, stderr, requests } = await runDemo({});
+  const { code, stdout, stderr, requests, journals } = await runDemo({});
   assert.equal(code, 64);
   assert.equal(stdout, '');
+  assert.deepEqual(journals, [], 'a setup error records no run');
   assert.equal(stderr, "GITHUB_TOKEN is not set: the demo reads the repository's workflows from GitHub with your token. Run: GITHUB_TOKEN=$(gh auth token) npm run demo\n");
   assert.deepEqual(requests, []);
   assert.ok(readFileSync(join(root, 'README.md'), 'utf8').includes(`\n${stderr}`), 'the README shows this line');

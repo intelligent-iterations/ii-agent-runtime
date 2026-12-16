@@ -4,6 +4,9 @@ import { fileURLToPath } from 'node:url';
 export const runtime = {
   name: 'codex-starter',
 
+  // Each run is recorded on this machine for `npx ii-agent-runtime console`. Set this to false to keep no history.
+  history: true,
+
   worker: {
     image: 'node:22-bookworm@sha256:18a6d90fd60542269850c80ca03b29b1d9b14d6b221ac7ee8e35b0d33ef904bd',
     cpu: 1,

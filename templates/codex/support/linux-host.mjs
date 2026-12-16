@@ -2,7 +2,7 @@
 // Colima on macOS. The runtime then provisions the worker with the same Docker daemon, exactly as on a Linux host.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, sep } from 'node:path';
 import { ensureRunJournalDirectory } from '@intelligent-iterations/ii-agent-runtime/telemetry';
@@ -16,6 +16,7 @@ const starterDirectory = realpathSync(join(import.meta.dirname, '..'));
 export async function runInLinuxHost(entryPoint, runId) {
   const installDirectory = checkedSharedDirectory(findInstallDirectory(), 'The directory holding node_modules');
   const image = await ensureImage();
+  removeAbandonedDirectories();
   const temporaryDirectory = mkdtempSync(join(starterDirectory, '.linux-host-tmp-'));
   // Docker mounts parents before children: the install directory stays read-only around the temporary directory.
   const dockerArguments = ['run', '--rm', '--network', 'host', '--cap-add', 'NET_ADMIN', '--cap-add', 'NET_RAW',
@@ -38,7 +39,7 @@ export async function runInLinuxHost(entryPoint, runId) {
 
 function historyMountArguments() {
   const disabled = ['--env', 'II_RUNTIME_HISTORY_DISABLED=1'];
-  if (process.env.II_RUNTIME_HISTORY_DISABLED === '1') return disabled;
+  if (['1', 'true'].includes(process.env.II_RUNTIME_HISTORY_DISABLED)) return disabled;
   try {
     const directory = starterRunDirectory();
     ensureRunJournalDirectory(directory);
@@ -98,4 +99,12 @@ async function ensureImage() {
 function bind(path) {
   const quoted = path.replaceAll('"', '""');
   return `type=bind,"source=${quoted}","target=${quoted}"`;
+}
+
+/** A run stopped with Ctrl-C leaves its temporary directory behind. One a day old belongs to no run still going. */
+function removeAbandonedDirectories() {
+  for (const name of readdirSync(starterDirectory).filter(entry => entry.startsWith('.linux-host-tmp-'))) {
+    const directory = join(starterDirectory, name);
+    if (Date.now() - lstatSync(directory, { throwIfNoEntry: false })?.mtimeMs > 86_400_000) rmSync(directory, { recursive: true, force: true });
+  }
 }

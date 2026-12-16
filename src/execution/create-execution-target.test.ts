@@ -15,7 +15,6 @@ test('runtime execution requires no application trigger and never infers the cal
     close: async () => { calls.push('closed'); },
   };
   const target = createExecutionTarget(compiled, { executionTarget: binding });
-  assert.equal(target, binding);
   try { await assert.rejects(target.provision(workerResources(compiled)), /Provisioning test failure/); }
   finally { await target.close(); }
   assert.deepEqual(calls, [compiled.configuration.environment.image, 'closed']);

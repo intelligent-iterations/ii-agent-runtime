@@ -18,6 +18,7 @@ try {
 }
 
 async function runHere() {
+  const { localRunHistory, runTelemetry, withRunTelemetry } = await import('@intelligent-iterations/ii-agent-runtime/runtime');
   const { runtime } = await import('./runtime.mjs');
   const { runQuickstart } = await import('./support/worker-run.mjs');
   const { worker, tool } = runtime;
@@ -25,7 +26,13 @@ async function runHere() {
   report('Agent: a script standing in for your agent. No model, no key.');
   report(`Grant: read ${tool.grantedPaths.join(', ')}`);
   report('');
-  await runQuickstart({ runtime, report, progress: createProgress({ stream: process.stdout, mode: stdoutMode, paint }) });
+  // Each run gets a journal in this starter's run history, which the console reads, unless runtime.mjs turns it off.
+  // II_RUNTIME_HISTORY_DISABLED=1 also keeps none; II_RUNTIME_HISTORY_DIR records it elsewhere.
+  const history = runtime.history !== false && localRunHistory(import.meta.dirname);
+  const telemetry = runTelemetry({ history });
+  await withRunTelemetry(telemetry, { runtime: runtime.name, worker, configuration: runtime },
+    observation => runQuickstart({ runtime, report, progress: createProgress({ stream: process.stdout, mode: stdoutMode, paint }), observation }));
+  if (history) report('See this run: npx ii-agent-runtime console');
 }
 
 /** Whole minutes read as minutes, anything else as seconds. */

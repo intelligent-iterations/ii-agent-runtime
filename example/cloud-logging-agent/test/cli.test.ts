@@ -7,8 +7,13 @@ import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { listRunHistory, readRunHistory } from '@intelligent-iterations/ii-agent-runtime/telemetry';
 import { main } from '../src/app.js';
+import { codexRunContext } from '../src/codex/codex-execution.js';
 import { interceptGoogle, testCredential } from './intercept-google.js';
+
+// Tests never write into your run history; the journal test below passes its own temporary directory.
+process.env.II_RUNTIME_HISTORY_DISABLED = '1';
 
 const example = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
 const filled = { ...example, project: 'ii-demo-shop', resource: 'checkout' };
@@ -93,4 +98,50 @@ test('when Google refuses the read, the demo still shows both denials and exits 
     assert.match(stdout.join('\n'), /Failed: gateway HTTP 502; the reason is printed above\.[^]*Denied by the gateway grant[^]*no write operation/);
     assert.deepEqual(stderr, ['Cloud Logging request failed (HTTP 403)']);
   } finally { google.close(); config.remove(); }
+});
+
+test('each run records its journal: the admitted tool, every call with its verdict and target, and no log content', async () => {
+  const entry = { insertId: 'a', severity: 'ERROR', textPayload: 'Stripe API timeout after 10000 ms', timestamp: new Date().toISOString(),
+    logName: 'projects/ii-demo-shop/logs/run.googleapis.com%2Fstderr', resource: { type: 'cloud_run_revision', labels: { service_name: 'checkout' } } };
+  const google = await fakeGoogle((_body, response) => { response.setHeader('content-type', 'application/json'); response.end(JSON.stringify({ entries: [entry] })); });
+  const config = configFile({ ...filled, resourceType: 'cloud_run_revision' });
+  const history = mkdtempSync(join(tmpdir(), 'cloud-logging-history-test-'));
+  const options = { history, google: { fetch: interceptGoogle(google.origin), resolveCredential: testCredential },
+    terminal: { writeLine: () => {}, writeError: () => {} } };
+  try {
+    assert.equal(await main(['--demo', '--config', config.path, '--minutes', '60'], options), 0);
+    await assert.rejects(main(['--read', '--config', config.path, '--resource', 'payments'], options), /denied by the gateway grant/);
+    const records = listRunHistory(history).runs.map(run => readRunHistory(run.runId, history)!);
+    const [demo, read] = ['succeeded', 'failed'].map(status => records.find(record => record.run.status === status)!);
+    assert.equal(records.length, 2); assert.ok(demo && read);
+    assert.equal(demo.run.runtime, 'cloud-logging'); assert.match(demo.run.configurationDigest, /^sha256:[0-9a-f]{64}$/);
+    assert.equal(demo.run.harness, undefined, 'the demo runs no model'); assert.equal(demo.run.worker, undefined, 'and starts no worker');
+    assert.deepEqual(demo.events.map(event => `${event.source}:${event.type}`), ['runtime:preflight.completed', 'runtime:tools.admitted',
+      'gateway:tool.started', 'gateway:tool.completed', 'gateway:tool.started', 'gateway:tool.completed', 'gateway:tool.started', 'gateway:tool.completed',
+      'gateway:gateway.usage']);
+    const admitted = demo.events[1]!.data as { subject: string; tools: Array<{ name: string }>; grants: Array<{ resources: unknown }>; requiredChecks: string[] };
+    assert.deepEqual([admitted.subject, admitted.tools.map(tool => tool.name), admitted.grants[0]!.resources, admitted.requiredChecks],
+      ['cloud-logging-codex', ['cloudLoggingErrors'], { project: ['ii-demo-shop'], resource: ['checkout'] }, []]);
+    const calls = (record: typeof demo) => record.events.filter(event => event.type.startsWith('tool.')).map(({ data: { callId, durationMs, ...call } }) => {
+      assert.equal(typeof callId, 'string'); return call;
+    });
+    const granted = { tool: 'cloudLoggingErrors', project: 'ii-demo-shop', resource: 'checkout' };
+    const other = { ...granted, resource: 'payments' };
+    assert.deepEqual(calls(demo), [
+      granted, { ...granted, verdict: 'allowed', status: 200 }, other, { ...other, verdict: 'refused', status: 403 },
+      { tool: 'deleteLog' }, { tool: 'deleteLog', verdict: 'refused', status: 403 },
+    ]);
+    assert.deepEqual(calls(read).filter(call => 'verdict' in call), [{ ...other, verdict: 'refused', status: 403 }]);
+    const recorded = JSON.stringify([demo, read]);
+    for (const secret of ['Stripe', 'test-only-token', 'insertId']) assert.ok(!recorded.includes(secret), `${secret} must not be recorded`);
+  } finally { google.close(); config.remove(); rmSync(history, { recursive: true, force: true }); }
+});
+
+test('a Codex run is recorded with its harness and isolated worker', () => {
+  assert.deepEqual(codexRunContext({ ...filled, resourceType: 'cloud_run_revision' }), {
+    harness: { name: 'codex', version: JSON.parse(readFileSync(new URL('../worker/package.json', import.meta.url), 'utf8')).dependencies['@openai/codex'],
+      model: example.model },
+    worker: { image: example.image, cpu: 1, memoryMiB: 2048, timeoutSeconds: 900 },
+    limits: { maxModelRequests: 12, maxInputTokensPerRequest: 64_000, maxOutputTokensPerRequest: 4_000, maxModelCostMicrousdPerRun: 2_000_000 },
+  });
 });

@@ -1,21 +1,31 @@
-import { workerResources } from '@intelligent-iterations/ii-agent-runtime/pipeline';
-import { withRunTelemetry, type RunTelemetryObservation } from '@intelligent-iterations/ii-agent-runtime/runtime';
+import { workerResources, type executionServices, type RepositoryGrant } from '@intelligent-iterations/ii-agent-runtime/pipeline';
+import { withRunTelemetry, type RunTelemetryContext, type RunTelemetryObservation } from '@intelligent-iterations/ii-agent-runtime/runtime';
+import { recordExecutionPlacement } from '@intelligent-iterations/ii-agent-runtime/telemetry';
 import type { CompiledFactoryRuntime } from '../runtime.js';
 import { consumerNames, type ConsumerIdentity } from '../hub/consumer-identity.js';
 import { planSetup } from './setup-plan.js';
 import { ChangeRequestRefused, type ExecutionTarget, type SetupResult, type Harness, type Intake, type ModelProvider, type ModelSession, type PipelineEvent,
-  type Authorization, type Isolation, type PipelineOutcome, type PipelineTask, type SourceHost, type Worker, type WorkerResult } from './pipeline-ports.js';
+  type Authorization, type ChangeRequest, type Isolation, type PipelineOutcome, type PipelineTask, type PushResult, type SourceHost, type Worker,
+  type WorkerResult } from './pipeline-ports.js';
+
+/** Receives each model request's start and finish from the model gateway: identifiers, outcome and token counts only. */
+export type ModelObserver = NonNullable<Parameters<typeof executionServices.codexModelGateway>[0]['observe']>;
 
 export interface PipelinePorts {
   intake: Intake;
   source: SourceHost;
   target: ExecutionTarget;
   harness: Harness;
-  model: ModelProvider;
+  /** The model service, reporting each request to `observe` for the run journal. */
+  model(observe: ModelObserver): ModelProvider;
   /** Who runs the pipeline; names the task branch. */
   consumer: ConsumerIdentity;
-  /** Opens the worker's gateway on the isolated network: model and code-host requests, with credentials added outside. */
-  gateway(gatewayBinding: { address: string; grants: Awaited<ReturnType<SourceHost['workerGrants']>>; model: ModelSession; signal: AbortSignal }): Promise<{
+  /**
+   * Opens the worker's gateway on the isolated network: model and code-host requests, with credentials added outside.
+   * `record` is the run's journal, which gets every repository call and whether the gateway allowed it.
+   */
+  gateway(gatewayBinding: { address: string; grants: Awaited<ReturnType<SourceHost['workerGrants']>>; model: ModelSession; signal: AbortSignal;
+    record: RunTelemetryObservation }): Promise<{
     endpoint: string; port: number; token: string; snapshot(): unknown; close(): Promise<void> }>;
   /** Drops secrets the composition root still holds, whatever the outcome. */
   dispose(): void;
@@ -39,8 +49,17 @@ type WorkerGateway = Awaited<ReturnType<PipelinePorts['gateway']>>;
 
 /** Run the application stages with an explicit cleanup and telemetry scope. */
 export async function runPipeline(compiled: CompiledFactoryRuntime, ports: PipelinePorts, runOptions: RunOptions = {}): Promise<PipelineOutcome> {
-  return withRunTelemetry(compiled.telemetry, { runtime: 'software-factory' },
+  return withRunTelemetry(compiled.telemetry, runContext(compiled),
     telemetry => new PipelineRun({ compiled, ports, options: runOptions }, telemetry).run());
+}
+
+/** What the run journal says about every run: the harness, the worker, and the compiled runtime artifact as its configuration. */
+function runContext({ runtime }: CompiledFactoryRuntime): RunTelemetryContext {
+  const { harness, environment, limits } = runtime.configuration;
+  return { runtime: 'software-factory', harness: { name: harness.name, version: harness.version, model: harness.model },
+    worker: { image: environment.image, cpu: environment.cpu, memoryMiB: environment.memoryMiB, timeoutSeconds: limits.timeoutMinutes * 60 },
+    limits: { maxModelRequests: limits.maxModelRequests, maxModelCostMicrousdPerRun: limits.maxModelCostMicrousdPerRun },
+    configuration: runtime.configuration };
 }
 
 class PipelineRun {
@@ -96,7 +115,10 @@ class PipelineRun {
     const channel = await this.openWorkerChannel(worker);
     const launch = await this.confirm(authorization);
     const workerResult = await this.execute(worker, { launch, base, setup }, channel);
-    if (base !== undefined) await this.deliver({ branch: workerResult.branch, base }, launch.task);
+    if (base !== undefined) {
+      await this.deliver({ branch: workerResult.branch, base }, launch.task);
+      this.telemetry.record('delivery', ...deliveryEvent(this.report));
+    }
     this.report.phase = 'completed';
   }
 
@@ -105,6 +127,7 @@ class PipelineRun {
     this.report.phase = 'authorization';
     const authorization = await intake.authorize();
     this.report.authorization = authorization.decision;
+    this.recordDecision('authorization', authorization);
     if (!authorization.allowed) {
       await this.deny({ type: 'denied', reason: authorization.reason, stage: 'authorization' });
       return;
@@ -113,6 +136,7 @@ class PipelineRun {
     const base = authorization.base;
     if (base !== undefined) this.report.base = base;
     if (base !== undefined && base !== authorization.defaultBranch && !await source.baseExists(base)) {
+      this.telemetry.record('launch', 'launch.denied', { stage: 'base', reason: 'missing-base' });
       await this.deny({ type: 'missing-base', base });
       return;
     }
@@ -125,9 +149,11 @@ class PipelineRun {
     const admission = await ports.intake.admit(authorization, compiled.setupDigest, Date.now());
     this.report.admission = admission;
     if (!admission.allowed) {
+      this.telemetry.record('launch', 'budget.denied', { reason: admission.reason });
       await this.deny({ type: 'denied', reason: admission.reason, stage: 'admission' });
       return false;
     }
+    this.telemetry.record('launch', 'budget.reserved', { reservedMicrousd: admission.reservation.reservedMicrousd });
     await this.emit({ type: 'started' });
     this.started = true;
     return true;
@@ -137,8 +163,11 @@ class PipelineRun {
     const { ports, compiled } = this.request;
     this.report.phase = 'provisioning';
     this.cleanup.unshift({ name: 'provisioner', close: () => ports.target.close() });
-    const worker = await ports.target.provision(workerResources(compiled.runtime), { deadlineMs: this.deadline, signal: this.abort.signal });
+    const worker = await ports.target.provision(workerResources(compiled.runtime), { deadlineMs: this.deadline, signal: this.abort.signal, record: this.telemetry });
     if (this.abort.signal.aborted) throw Error('Launch deadline expired');
+    this.telemetry.record('supervisor', 'worker.provisioned');
+    const { environment } = compiled.configuration;
+    recordExecutionPlacement(this.telemetry, { hosting: environment.hosting.provider, isolation: environment.provider });
     return worker;
   }
 
@@ -158,7 +187,9 @@ class PipelineRun {
     this.report.phase = 'setup';
     const remaining = this.deadline - Date.now() - 120_000;
     if (remaining < 60_000) throw Error('Launch deadline expired');
+    this.telemetry.record('supervisor', 'worker.setup.started');
     const setup = { label: plan.label, ...await worker.setup(plan.commands, { timeoutMs: Math.min(plan.timeoutMs, remaining), signal: this.abort.signal }) };
+    this.telemetry.record('supervisor', 'worker.setup.completed', { exitCode: setup.exitCode, seconds: setup.seconds, timedOut: setup.timedOut });
     this.report.setup = setup;
     return setup;
   }
@@ -172,11 +203,13 @@ class PipelineRun {
     const { signal } = this.abort;
     this.report.phase = 'credentials';
     const grants = await ports.source.workerGrants();
+    this.recordGrants(grants);
     this.report.phase = 'network';
     const isolation = await worker.isolate();
     this.cleanup.push({ name: 'network', close: isolation.close });
-    this.model = ports.model.open(signal);
-    const gateway = await ports.gateway({ address: isolation.address, grants, model: this.model, signal });
+    this.telemetry.record('supervisor', 'worker.isolated');
+    this.model = ports.model((phase, data) => this.telemetry.record('gateway', `model.request.${phase}`, { ...data })).open(signal);
+    const gateway = await ports.gateway({ address: isolation.address, grants, model: this.model, signal, record: this.telemetry });
     this.gateway = gateway;
     this.cleanup.push({ name: 'gateway', close: gateway.close });
     return { isolation, gateway };
@@ -186,6 +219,7 @@ class PipelineRun {
     this.report.phase = 'final-authorization';
     const launch = await this.request.ports.intake.confirm(authorization);
     this.report.finalAuthorization = launch.decision;
+    this.recordDecision('final-authorization', launch, authorization);
     if (!launch.allowed || this.abort.signal.aborted) throw Error('Launch authority changed');
     return launch;
   }
@@ -197,10 +231,15 @@ class PipelineRun {
     const endpoint = await isolation.connect(gateway.port) ?? gateway.endpoint;
     this.report.phase = 'execution';
     const branch = `${this.names.branchPrefix}/${launch.task.reference}-run-${ports.intake.runId}`;
+    this.telemetry.record('supervisor', 'agent.started', { model: this.request.compiled.configuration.harness.model });
     const workerResult = await ports.harness.execute(worker, { endpoint, token: gateway.token, task: launch.task, branch,
       ...(base !== undefined ? { base } : {}), delivered: base !== undefined && options.describeChange !== undefined,
       author: ports.source.author, access: ports.source.workerAccess(endpoint), ...(setup ? { setup } : {}),
-      timeoutMs: this.deadline - Date.now(), signal: this.abort.signal });
+      timeoutMs: this.deadline - Date.now(), signal: this.abort.signal }).catch(error => {
+      this.telemetry.record('supervisor', 'agent.failed');
+      throw error;
+    });
+    this.telemetry.record('supervisor', workerResult.exitCode === 0 ? 'agent.completed' : 'agent.failed', { exitCode: workerResult.exitCode });
     if (workerResult.branch !== branch) throw Error('Worker reported a different branch');
     this.report.worker = workerResult;
     this.failed = workerResult.exitCode !== 0;
@@ -236,8 +275,28 @@ class PipelineRun {
 
   private async reportFailure(): Promise<void> {
     if (this.report.status === 'denied') return;
-    if (this.request.ports.intake.unreachable) await this.deny({ type: 'target-unreachable' });
-    else this.report.status = this.abort.signal.aborted ? 'interrupted' : 'failed';
+    if (this.request.ports.intake.unreachable) {
+      this.telemetry.record('launch', 'launch.denied', { stage: 'authorization', reason: 'target-unreachable' });
+      await this.deny({ type: 'target-unreachable' });
+      return;
+    }
+    this.report.status = this.abort.signal.aborted ? 'interrupted' : 'failed';
+    this.telemetry.record('supervisor', this.abort.signal.aborted ? 'run.cancelled' : 'run.failed', { phase: String(this.report.phase) });
+  }
+
+  /** Who asked and whether the launch policy allowed it, as references and the policy's stable reason code. */
+  private recordDecision(stage: string, decision: Authorization, first?: Authorization): void {
+    this.telemetry.record('launch', decision.allowed ? 'launch.authorized' : 'launch.denied', { stage, reason: decision.reason,
+      subjectId: decision.subjectId, ...(decision.actorId ? { actorId: decision.actorId } : {}),
+      ...(first ? { inputChanged: decision.inputDigest !== first.inputDigest } : {}) });
+  }
+
+  /** What the worker's gateway may reach: each repository and its permissions, never the credential. */
+  private recordGrants(grants: RepositoryGrant[]): void {
+    for (const { repository, permissions } of grants) {
+      this.telemetry.record('gateway', 'grant.issued', { repository,
+        permissions: Object.entries(permissions).map(([name, level]) => `${name}=${level}`).join(',') });
+    }
   }
 
   private async finish(): Promise<void> {
@@ -245,6 +304,9 @@ class PipelineRun {
     clearTimeout(this.timer);
     const results = await closeComponents(this.cleanup);
     this.request.ports.dispose();
+    const unconfirmed = results.filter(result => !result.confirmed).map(result => result.component);
+    this.telemetry.record('supervisor', unconfirmed.length ? 'cleanup.failed' : 'cleanup.completed',
+      { components: results.length, ...(unconfirmed.length ? { unconfirmed: unconfirmed.join(',') } : {}) });
     process.removeListener('SIGTERM', this.interrupt);
     process.removeListener('SIGINT', this.interrupt);
     this.report.cleanup = results;
@@ -281,6 +343,18 @@ function initialReport({ compiled, ports, options }: PipelineRequest): Record<st
       permissions: source.permissions ?? { contents: 'write' } },
     runtimeArtifactDigest: compiled.runtime.artifactDigest, repository: ports.source.target, artifactDigest: compiled.artifactDigest,
     status: 'failed', cleanup: [], workerResultVerified: false };
+}
+
+/** The delivery outcome as references only: the repository, and the pull request number when one was opened. */
+function deliveryEvent(report: Record<string, unknown>): [string, Record<string, unknown>] {
+  const repository = String(report.repository);
+  const changeRequest = report.changeRequest as ChangeRequest | undefined;
+  if (changeRequest) return ['pull-request.opened', { repository, number: changeRequest.number }];
+  const refusal = report.changeRequestRefusal as { status: number } | undefined;
+  if (report.changeRequestError === 'refused') return ['pull-request.failed', { repository, ...(refusal ? { status: refusal.status } : {}) }];
+  if (report.changeRequestError === 'permission') return ['pull-request.skipped', { repository, reason: 'permission' }];
+  const push = report.push as PushResult;
+  return ['pull-request.skipped', { repository, reason: !push.verified ? 'push-unverified' : !push.commits ? 'no-commits' : 'not-requested' }];
 }
 
 async function closeComponents(cleanup: CleanupTask[]): Promise<Array<{ component: string; confirmed: boolean }>> {

@@ -4,7 +4,7 @@
 
 ![Open source Agent Runtime: Bring your harness. Keep your infrastructure. Permissions, deploy, and telemetry. An orca in a captain's hat swims beside a harbor dock with a sailboat, a tugboat, and a container ship, under a lit lighthouse.](assets/runtime-banner.jpg)
 
-**Run coding agents on infrastructure you control, with permissions enforced outside the agent.**
+**Define agent runtimes in code. Deploy them anywhere.**
 
 [![Source version](https://img.shields.io/github/package-json/v/intelligent-iterations/ii-agent-runtime/main?label=source%20version)](package.json)
 [![Node.js: >=22.16](https://img.shields.io/badge/Node.js-%3E%3D22.16-339933?logo=nodedotjs&logoColor=white)](package.json)
@@ -12,24 +12,20 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/intelligent-iterations/ii-agent-runtime/badge)](https://scorecard.dev/viewer/?uri=github.com/intelligent-iterations/ii-agent-runtime)
 [![Slack: join the community](https://img.shields.io/badge/Slack-join%20the%20community-4A154B?logo=slack&logoColor=white)](https://join.slack.com/t/intelligentit-edj1226/shared_invite/zt-4js1aoysi-o5J8vT6IMdV23p2yQ4VRdA)
 
-[Why](#why-this-exists) · [Features](#features) · [Quickstart](#quickstart) · [Examples](#examples) · [What works today](#what-works-today) · [SDK guide](RUNTIME_GUIDE.md) · [Website](https://agentruntime.ca)
+[Features](#features) · [Quickstart](#quickstart) · [Examples](#examples) · [What works today](#what-works-today) · [SDK guide](RUNTIME_GUIDE.md) · [Website](https://agentruntime.ca)
 
 </div>
 
-## Why this exists
+II Agent Runtime is an open-source TypeScript SDK for running coding agents.
+One file defines a runtime: the worker, the agent, its tools, and its budget.
+Deploy it to your cloud, a GitHub Actions job, or Docker on your laptop.
 
-The usual way to limit a coding agent is a sentence in its prompt:
-
-> "Only read staging. Don't touch production."
-
-That is a request. The agent still holds the keys.
-
-II Agent Runtime makes it a control. The agent runs in an isolated worker, and
-a gateway outside it holds the credentials and checks every call.
+A credential proxy, telemetry, and spending caps come built in.
 
 ## Features
 
-- **Deploy where you choose.** Your cloud, a GitHub Actions job, or Docker on your laptop.
+- **Define it in code.** One file declares the worker, the agent, the tools it can use, and its limits. Review and version it like the rest of your code.
+- **Deploy anywhere.** Your cloud, a GitHub Actions job, or Docker on your laptop.
 
   <p>
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/logos/aws-dark.svg"><img src="assets/logos/aws.svg" alt="AWS" height="28"></picture>&nbsp;&nbsp;&nbsp;
@@ -42,11 +38,11 @@ a gateway outside it holds the credentials and checks every call.
   <img src="assets/logos/docker.svg" alt="Docker" height="24">
   </p>
 
-- **Isolate the agent.** A fresh worker per run, with CPU, memory, disk, and time limits. Removed when the run ends.
 - **Credential proxy.** Keys stay at a gateway outside the worker. The agent never sees them.
+- **Run records.** Every run keeps a journal, with nothing to set up: each tool call with the gateway's decision, the deployment steps, and model use against its limits. Set `history: false` in the runtime's configuration to [turn it off](RUNTIME_GUIDE.md#run-telemetry). Open them in a [local console](RUNTIME_GUIDE.md#use-the-console), or send them to an OpenTelemetry collector.
+- **Isolate the agent.** A fresh worker per run, with CPU, memory, disk, and time limits. Removed when the run ends.
 - **Grant exact access.** Define tools with configured access. Broad keys can be narrowed programmatically.
 - **Security checks.** Preflight shows what the agent could reach, including the workflow it could edit to reach more.
-- **Record what ran.** Configuration, inputs, digests, and opt-in JSONL telemetry.
 - **Cap the spend.** Concurrency, run counts, monthly cost, and each run's requests and tokens.
 
 ## Quickstart
@@ -67,6 +63,7 @@ node agent-runtime/run.mjs
 Edit `agent-runtime/runtime.mjs` to change what the agent runs and can reach.
 
 - **No key?** `npx ii-agent-runtime init` runs the same starter with a scripted agent.
+- **See the run.** `npx ii-agent-runtime console` opens a read-only dashboard of your runs on your machine. [Use the console](RUNTIME_GUIDE.md#use-the-console).
 - **Run telemetry.** The Codex starter records tool and subagent activity and can send OpenTelemetry traces, metrics, and logs to a collector. [Configure Codex starter telemetry](RUNTIME_GUIDE.md#codex-starter-telemetry).
 - **An example app:** [Software Factory](example/software-factory/README.md) turns a GitHub issue into a pull request.
 
@@ -187,7 +184,7 @@ flowchart TB
   runtime -->|"provision, run, clean up"| agent
   agent -->|"scoped requests"| gateway
   gateway -->|"granted calls only"| providers
-  runtime -->|"when configured"| records
+  runtime -->|"every run"| records
 ```
 
 [Worker lifecycle and permissions](RUNTIME_GUIDE.md)
@@ -200,6 +197,7 @@ flowchart TB
 | Scoped tools, exact grants, credentials held at the gateway | Git pushes limited to the run's own branch | Model providers beyond OpenAI |
 | Codex, through an OpenAI gateway with request, token, and cost caps | Run traces and task replay in Software Factory | Child runs with narrower access |
 | Limits on concurrency, run counts, and spending | | Approval in the middle of a run |
+| Run journals with every tool and repository decision, and a [local console](RUNTIME_GUIDE.md#use-the-console) | | |
 | Run records with digests, and opt-in [JSONL telemetry](RUNTIME_GUIDE.md#run-telemetry) | | An append-only run journal |
 | Cloud VMs on six providers ([emulator-tested](test/live/deployment/EMULATORS.md), no live account yet) | | Grading saved runs with SWE-bench or Harbor |
 | GitHub Actions (in a job you allocate) | | |

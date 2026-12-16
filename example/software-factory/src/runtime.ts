@@ -1,4 +1,4 @@
-import { compileConfiguration as compileRuntime, canonicalJson, digest, ConfigurationError, telemetryToFile,
+import { compileConfiguration as compileRuntime, canonicalJson, digest, ConfigurationError, runTelemetry,
   type RuntimeConfiguration, type CompiledConfiguration, type RunTelemetry
 } from '@intelligent-iterations/ii-agent-runtime/runtime';
 import { isLaunchPolicy, type LaunchPolicy } from './intake/launch-policy.js';
@@ -33,14 +33,27 @@ export function compileFactoryConfiguration(rawConfiguration: unknown) {
   return { runtime, configuration };
 }
 
+/**
+ * Where each run is recorded: a JSONL summary line, a journal in the run history directory the console reads, and,
+ * with collector settings (the standard OTEL_EXPORTER_OTLP_* variables), that journal sent to an OpenTelemetry collector.
+ */
+export interface FactoryTelemetry {
+  file?: string | undefined;
+  history?: string | false | undefined;
+  collector?: Readonly<Record<string, string | undefined>> | undefined;
+}
+
 /** Bind the example's launch policy and telemetry to its runtime definition. */
-export function compileFactoryRuntime(rawConfiguration: unknown, telemetryFile?: string): CompiledFactoryRuntime {
+export function compileFactoryRuntime(rawConfiguration: unknown, telemetry: FactoryTelemetry = {}): CompiledFactoryRuntime {
   const { runtime, configuration: workerConfiguration } = compileFactoryConfiguration(rawConfiguration);
   const { launchPolicy } = workerConfiguration;
   if (!launchPolicy) throw new ConfigurationError('SCHEMA', { pointer: '/launchPolicy' });
   const configuration = { ...workerConfiguration, launchPolicy };
   const canonical = canonicalJson(configuration);
   const { revision: _revision, ...semantic } = configuration;
-  return { configuration, runtime, telemetry: telemetryToFile(telemetryFile), canonical,
+  const { collector, ...destinations } = telemetry;
+  // The Factory's agent is its Codex harness, and its model service is OpenAI's.
+  const otlp = collector && { env: collector, harnessName: configuration.harness.name, modelProvider: 'openai' };
+  return { configuration, runtime, telemetry: runTelemetry({ ...destinations, ...(otlp ? { otlp } : {}) }), canonical,
     setupDigest: digest(canonicalJson(semantic)), artifactDigest: digest(canonical) };
 }

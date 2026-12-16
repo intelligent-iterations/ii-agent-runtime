@@ -2,7 +2,7 @@
 // Colima on macOS. The runtime then provisions the worker with the same Docker daemon, exactly as on a Linux host.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, sep } from 'node:path';
 import { containerEnvironment, createProgress, painter, terminalMode } from './terminal-style.mjs';
@@ -14,19 +14,40 @@ const starterDirectory = realpathSync(join(import.meta.dirname, '..'));
 export async function runInLinuxHost(entryPoint) {
   const installDirectory = checkedSharedDirectory(findInstallDirectory(), 'The directory holding node_modules');
   const image = await ensureImage();
-  const temporaryDirectory = join(starterDirectory, '.linux-host-tmp');
-  mkdirSync(temporaryDirectory, { recursive: true });
+  const history = await historyMountArguments();
+  removeAbandonedDirectories();
+  const temporaryDirectory = mkdtempSync(join(starterDirectory, '.linux-host-tmp-'));
   // Docker mounts parents before children: the install directory stays read-only around the temporary directory.
   const dockerArguments = ['run', '--rm', '--network', 'host', '--cap-add', 'NET_ADMIN', '--cap-add', 'NET_RAW',
     '--volume', '/var/run/docker.sock:/var/run/docker.sock',
     // The container has no terminal: it learns from here whether to style its output and show progress.
     ...containerEnvironment(process.env, { stdout: process.stdout, stderr: process.stderr }),
     '--mount', `${bind(installDirectory)},readonly`, '--mount', bind(temporaryDirectory),
+    ...history,
     '--workdir', starterDirectory, '--env', `TMPDIR=${temporaryDirectory}`, image, 'node', entryPoint];
   try {
     return spawnSync('docker', dockerArguments, { stdio: 'inherit' }).status ?? 1;
   } finally {
     rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
+}
+
+/**
+ * The run history stays on this machine, where the console reads it: the container writes to it at the same path.
+ * The runtime is imported here rather than at the top, so findInstallDirectory reports a missing install first.
+ */
+async function historyMountArguments() {
+  const disabled = ['--env', 'II_RUNTIME_HISTORY_DISABLED=1'];
+  try {
+    const { ensureRunJournalDirectory, localRunHistory } = await import('@intelligent-iterations/ii-agent-runtime/telemetry');
+    const directory = localRunHistory(starterDirectory);
+    if (!directory) return disabled;
+    ensureRunJournalDirectory(directory);
+    const shared = checkedSharedDirectory(directory, 'The local run history directory');
+    return ['--mount', bind(shared), '--env', `II_RUNTIME_HISTORY_DIR=${shared}`];
+  } catch {
+    process.emitWarning('Could not mount local run history.', { code: 'RUN_HISTORY_WRITE_FAILED' });
+    return disabled;
   }
 }
 
@@ -78,4 +99,12 @@ async function ensureImage() {
 function bind(path) {
   const quoted = path.replaceAll('"', '""');
   return `type=bind,"source=${quoted}","target=${quoted}"`;
+}
+
+/** A run stopped with Ctrl-C leaves its temporary directory behind. One a day old belongs to no run still going. */
+function removeAbandonedDirectories() {
+  for (const name of readdirSync(starterDirectory).filter(entry => entry.startsWith('.linux-host-tmp-'))) {
+    const directory = join(starterDirectory, name);
+    if (Date.now() - lstatSync(directory, { throwIfNoEntry: false })?.mtimeMs > 86_400_000) rmSync(directory, { recursive: true, force: true });
+  }
 }

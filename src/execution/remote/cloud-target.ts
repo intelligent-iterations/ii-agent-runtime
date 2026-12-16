@@ -4,6 +4,9 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { chosenRecorder } from '../../telemetry/current-run.js';
+import { DeploymentSteps, workerDetails } from '../deployment-steps.js';
+import { recordedTarget } from '../recorded-target.js';
 import type { ExecutionContext, ExecutionTarget, Worker, WorkerResources } from '../execution-target.js';
 import type { RuntimeConfiguration } from '../../configuration/runtime-configuration.js';
 import { compileDeployment, writeDeployment } from '../../deployment/compile-deployment.js';
@@ -35,12 +38,10 @@ interface HostDeadline { deadline: number; signal: AbortSignal | undefined }
 
 /** Provisions the configured host and exposes its worker through authenticated SSH. */
 export function cloudTarget(options: CloudTargetOptions): ExecutionTarget {
-  const deployment = cloudDeployment(options);
-  const target = new CloudExecution(options, deployment);
-  return {
-    provision: (resources, context) => target.provision(resources, context),
-    close: () => target.close(),
-  };
+  const { provider, infrastructure, providerConfiguration } = options.hosting;
+  const location = declaredLocation({ ...infrastructure, ...providerConfiguration });
+  return recordedTarget(new CloudExecution(options, cloudDeployment(options)),
+    { placement: { hosting: provider, isolation: options.isolation, ...(location ? { location } : {}) } });
 }
 
 function cloudDeployment(options: CloudTargetOptions): CloudDeployment {
@@ -51,8 +52,9 @@ function cloudDeployment(options: CloudTargetOptions): CloudDeployment {
   return { owner, directory, artifact };
 }
 
-class CloudExecution {
+class CloudExecution implements ExecutionTarget {
   private readonly operations: TargetOperations;
+  private steps = new DeploymentSteps();
   private attempted = false;
   private applied = false;
   private closed = false;
@@ -67,21 +69,24 @@ class CloudExecution {
     if (this.attempted || this.closed) throw Error('Cloud target already used');
     if (!['docker', 'openshell'].includes(this.options.isolation)) throw Error('Unknown isolation provider');
     this.attempted = true;
+    this.steps = new DeploymentSteps(chosenRecorder(context?.record));
     const resources = validateWorkerResources(requestedResources);
+    this.steps.validated(resources);
     const deadline = Math.min(context?.deadlineMs ?? Infinity, Date.now() + resources.timeoutSeconds * 1_000);
     this.operations.start(resources.timeoutSeconds, context);
-    const address = await this.deploy();
-    if (!this.options.session) await this.waitForCloudInit(address, { deadline, signal: context?.signal });
+    const planDigest = await this.plan();
+    const address = await this.steps.run('host', this.hostDetails(), () => this.startHost(planDigest, { deadline, signal: context?.signal }));
     const remote = this.openRemote(address);
     this.remote = remote;
-    return connectRemoteWorker({ remote, resources, directory: this.deployment.directory, owner: this.deployment.owner,
+    return this.steps.run('worker', workerDetails(this.options.isolation, resources), () => connectRemoteWorker({ remote, resources,
+      directory: this.deployment.directory, owner: this.deployment.owner,
       executablePath: this.options.executablePath, execute: request => this.operations.run(request), deadlineMs: deadline,
-      ...(context ? { signal: context.signal } : {}) });
+      ...(context ? { signal: context.signal } : {}) }));
   }
 
   close(): Promise<void> {
     if (this.closed) return Promise.resolve();
-    return this.closing ??= this.teardown();
+    return this.closing ??= this.applied ? this.steps.run('teardown', this.hostDetails(), () => this.teardown()) : this.teardown();
   }
 
   private operator(cleanup = false) {
@@ -89,16 +94,30 @@ class CloudExecution {
     return { directory: this.deployment.directory, environment: { ...this.options.environment, PATH: this.options.executablePath }, process };
   }
 
-  private async deploy(): Promise<string> {
+  private hostDetails() {
+    const { provider, providerConfiguration, infrastructure } = this.options.hosting;
+    const location = declaredLocation({ ...infrastructure, ...providerConfiguration });
+    return { provider, ...(location ? { location } : {}) };
+  }
+
+  /** Writes the compiled files and saves a plan for them. Nothing exists at the provider yet. */
+  private async plan(): Promise<string> {
     const { directory, artifact, owner } = this.deployment;
     writeDeployment(directory, artifact);
     writeFileSync(join(directory, '.owner'), owner, { flag: 'wx', mode: 0o600 });
-    const plan = await planDeployment(this.operator());
+    this.steps.compiled({ provider: artifact.provider, configurationDigest: artifact.configurationDigest, files: Object.keys(artifact.files).sort() });
+    const { planDigest } = await this.steps.run('plan', {}, () => planDeployment(this.operator()), plan => ({ planDigest: plan.planDigest }));
+    return planDigest;
+  }
+
+  /** Applies exactly the saved plan and waits until the host can start a worker. */
+  private async startHost(planDigest: string, hostDeadline: HostDeadline): Promise<string> {
     // The provider may create a resource even if its reply is lost.
     this.applied = true;
-    const deploymentResult = await applyDeployment(this.operator(), plan.planDigest);
+    const deploymentResult = await applyDeployment(this.operator(), planDigest);
     const address = (deploymentResult.outputs as { address?: { value?: unknown } }).address?.value;
     if (typeof address !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(address)) throw Error('Cloud host address invalid');
+    if (!this.options.session) await this.waitForCloudInit(address, hostDeadline);
     return address;
   }
 
@@ -146,6 +165,12 @@ class CloudExecution {
     const plan = await planDeployment(this.operator(true), 'destroy');
     await applyDeployment(this.operator(true), plan.planDigest);
   }
+}
+
+/** Where the host was declared to run, under whichever name its provider uses. */
+function declaredLocation(declared: Record<string, unknown>): string | undefined {
+  const location = declared.region ?? declared.location ?? declared.zone;
+  return typeof location === 'string' ? location : undefined;
 }
 
 function startupProbeArguments(address: string, ssh: CloudHosting['ssh']): string[] {

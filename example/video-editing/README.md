@@ -300,3 +300,5 @@ redistribute them.
 ## Run telemetry
 
 Set `II_TELEMETRY_FILE` to a writable JSONL path before running the demo. The launcher records the outcome after collecting and verifying the render. [Run telemetry](../../RUNTIME_GUIDE.md#run-telemetry)
+
+Each render is also recorded in the run history the console reads, with both workers, their spans, output sizes and cleanup; set `II_RUNTIME_HISTORY_DISABLED=1` to turn that off, or `II_RUNTIME_HISTORY_DIR` to use another folder (under your home on macOS, so Docker can share it).

@@ -1,6 +1,9 @@
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { withRunTelemetry } from '@intelligent-iterations/ii-agent-runtime/runtime';
+import { localRunHistory, withRunTelemetry } from '@intelligent-iterations/ii-agent-runtime/runtime';
 import { readCloudLoggingSettings } from './cloud-logging-settings.js';
+import { codexRunContext } from './codex/codex-execution.js';
 import { cloudLoggingRuntime } from './runtime.js';
 import { checkLoggingBoundary } from './logging-boundary-demo.js';
 import type { CloudLoggingAccess } from './logging/cloud-logging-gateway.js';
@@ -19,11 +22,17 @@ Google credentials come from Application Default Credentials on the trusted host
 Codex mode requires Linux, Docker, OpenTofu, sudo firewall access, and OPENAI_API_KEY.
 On macOS: npm run start:linux -- --minutes 60 (runs this CLI in a Linux container on Docker).`;
 
-/** The CLI. Returns the exit code. */
+// This example's folder, the one with package.json: src/ under tsx, dist/src/ once built.
+const EXAMPLE_DIRECTORY = fileURLToPath(new URL(existsSync(new URL('../package.json', import.meta.url)) ? '..' : '../..', import.meta.url));
+
+/**
+ * The CLI. Returns the exit code. Each run is recorded in the run history the console reads, by default
+ * localRunHistory(this example's folder); II_RUNTIME_HISTORY_DIR moves it and II_RUNTIME_HISTORY_DISABLED=1 turns it off.
+ */
 export async function main(
   argv: string[],
-  { google = {}, terminal = processTerminal, telemetryFile = process.env.II_TELEMETRY_FILE }:
-    { google?: CloudLoggingAccess; terminal?: TerminalOutput; telemetryFile?: string } = {},
+  { google = {}, terminal = processTerminal, telemetryFile = process.env.II_TELEMETRY_FILE, history = localRunHistory(EXAMPLE_DIRECTORY) }:
+    { google?: CloudLoggingAccess; terminal?: TerminalOutput; telemetryFile?: string; history?: string } = {},
 ): Promise<number> {
   const { values } = parseArgs({ args: argv, options: { config: { type: 'string', default: 'config.json' },
     minutes: { type: 'string' }, project: { type: 'string' }, resource: { type: 'string' },
@@ -35,8 +44,11 @@ export async function main(
   const stop = () => controller.abort();
   process.once('SIGINT', stop); process.once('SIGTERM', stop);
   try {
-    const runtime = cloudLoggingRuntime({ ...settings, telemetryFile });
-    return await withRunTelemetry(runtime.telemetry, { runtime: runtime.name, signal: controller.signal }, async telemetry => {
+    const { telemetry: destinations, ...runtime } = cloudLoggingRuntime({ ...settings, telemetryFile, history });
+    // Only a Codex run starts a harness and a worker; the demo and --read call the gateway from this host.
+    const codexRun = !values.demo && !values.read;
+    const runContext = { runtime: runtime.name, signal: controller.signal, configuration: runtime, ...(codexRun ? codexRunContext(settings) : {}) };
+    return await withRunTelemetry(destinations, runContext, async telemetry => {
       const context = { settings, google, terminal, signal: controller.signal, telemetry };
       const code = values.demo
         ? await checkLoggingBoundary(context, minutes)

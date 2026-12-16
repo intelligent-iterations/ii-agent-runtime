@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { listRunHistory } from '@intelligent-iterations/ii-agent-runtime/telemetry';
 import { main } from '../src/app.js';
 import { filterFor } from '../src/logging/cloud-logging-query.js';
 import { interceptGoogle, testCredential } from '../test/intercept-google.js';
@@ -59,6 +60,8 @@ try {
   await floci.api('entries:write', { entries });
   const config = join(directory, 'config.json');
   const telemetryFile = join(directory, 'runs.jsonl');
+  // The emulator's runs are recorded here, not in your run history.
+  const history = join(directory, 'history');
   writeFileSync(config, JSON.stringify({ project, resourceType: 'cloud_run_revision', resource: service }));
 
   let credentials = 0;
@@ -66,7 +69,7 @@ try {
   const run = async (args: string[]) => {
     const stdout: string[] = [], stderr: string[] = [];
     const code = await main([...args, '--config', config], {
-      telemetryFile,
+      telemetryFile, history,
       google: { fetch: interceptGoogle(floci.endpoint, seen), resolveCredential: () => { credentials++; return testCredential(); } },
       terminal: { writeLine: line => stdout.push(line), writeError: line => stderr.push(line) },
     });
@@ -97,6 +100,7 @@ try {
     ['cloud-logging', 'succeeded', 3], ['cloud-logging', 'succeeded', 1],
     ['cloud-logging', 'failed', 1], ['cloud-logging', 'failed', 1],
   ]);
+  assert.deepEqual(listRunHistory(history).runs.map(run => run.status).sort(), ['failed', 'failed', 'succeeded', 'succeeded'], 'each run has a journal');
 
   // What the emulator returns for the exact query, before the adapter's own scope check: it ignores resource.labels.
   const raw = await floci.api('entries:list', { resourceNames: [`projects/${project}`], pageSize: 100,

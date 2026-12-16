@@ -84,7 +84,7 @@ async function prepareWorker(acquired, { runtime, report, progress, dockerTarget
   const worker = await step('Could not start the worker', () => progress.during('Starting the worker', () => acquired.target.provision({
     ...runtime.worker,
     configurationDigest: `sha256:${createHash('sha256').update(JSON.stringify(runtime)).digest('hex')}`,
-  }, { signal, deadlineMs })));
+  }, { signal, deadlineMs, record: history ?? false })));
   history?.record('supervisor', 'worker.provisioned');
   await step('Could not load Codex into the worker', () => worker.load(stageWorkerSource(acquired.parentDirectory)));
   report('Installing Codex in the worker');
@@ -112,7 +112,7 @@ async function connectGateway(acquired, { runtime, modelFetch, history, signal, 
     }
   };
   const { gateway, toolCalls } = await step('Could not open the gateway', () =>
-    startToolGateway({ runtime, address: acquired.isolation.address, deadlineMs, signal, model: recordedModel, history }));
+    startToolGateway({ runtime, address: acquired.isolation.address, deadlineMs, signal, model: recordedModel, history: history ?? false }));
   acquired.gateway = gateway;
   await step('Could not connect the worker to the gateway', () => acquired.isolation.connect(gateway.port));
   return { gateway, toolCalls, modelRefusals };

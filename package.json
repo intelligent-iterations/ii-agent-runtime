@@ -68,6 +68,7 @@
     "dist",
     "schemas",
     "templates",
+    "console",
     "LICENSE",
     "NOTICE",
     "modules"

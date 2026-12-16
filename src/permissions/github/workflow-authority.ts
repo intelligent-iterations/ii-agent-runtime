@@ -42,8 +42,12 @@ const MAX_AUTHORITY_LINES = 8;
 export interface WorkflowSignal extends WorkflowJobSignal {
   repository: string;
   branch: string;
+  /** The job's full reference: `OWNER/REPO@BRANCH:FILE#JOB`. */
   workflow: string;
+  /** The workflow file's path in the repository. */
+  file: string;
 }
+export type WorkflowIdentityAssessments = ReadonlyMap<string, WorkflowIdentityAssessment | undefined>;
 
 const workflowSubject = (workflowSignal: WorkflowSignal) => workflowSignal.environment === null ? undefined : workflowSignal.environment
   ? `repo:${workflowSignal.repository}:environment:${workflowSignal.environment}` : `repo:${workflowSignal.repository}:ref:refs/heads/${workflowSignal.branch}`;
@@ -133,9 +137,14 @@ function validEvidence(entry: PreflightEvidence): boolean {
     && !!entry.resource && Number.isSafeInteger(entry.observedAt);
 }
 
-export function formatWorkflowIdentityPath(workflowSignal: WorkflowSignal,
-  assessments: ReadonlyMap<string, WorkflowIdentityAssessment | undefined>): string[] {
-  return workflowSignal.identities.flatMap(reference => identityPath({ item: workflowSignal, reference }, assessments.get(identityKey(workflowSignal, reference))));
+export function workflowIdentityAssessment(workflowSignal: WorkflowSignal, reference: WorkflowIdentityReference,
+  assessments: WorkflowIdentityAssessments): WorkflowIdentityAssessment | undefined {
+  return assessments.get(identityKey(workflowSignal, reference));
+}
+
+export function formatWorkflowIdentityPath(workflowSignal: WorkflowSignal, assessments: WorkflowIdentityAssessments): string[] {
+  return workflowSignal.identities.flatMap(reference =>
+    identityPath({ item: workflowSignal, reference }, workflowIdentityAssessment(workflowSignal, reference, assessments)));
 }
 
 function identityPath({ item, reference }: IdentitySource, identityAssessment: WorkflowIdentityAssessment | undefined): string[] {

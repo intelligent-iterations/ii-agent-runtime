@@ -1,3 +1,5 @@
+import { ToolError } from '../permissions/tool-session.js';
+import type { GatewayCall } from './gateway-call-recorder.js';
 import { MAX_GATEWAY_BYTES, readGatewayBody, type GatewayRequest } from './gateway-http.js';
 
 /** Authorization for one repository, held by the gateway and used for provider requests. */
@@ -33,9 +35,26 @@ export async function forwardRepositoryRequest(request: GatewayRequest, proxy: R
   });
 }
 
+/** What a repository request asks for: reading or writing which repository, and through which request. */
+export function describeRepositoryRequest(request: GatewayRequest): GatewayCall | undefined {
+  const route = matchRoute(request.url);
+  if (!route) return undefined;
+  const { kind, repository, suffix } = route;
+  const writes = kind === 'git' ? pushes(request, suffix) : request.method !== 'GET';
+  // The repository goes last: the console labels a call with its tool and its last target field.
+  return { tool: writes ? 'writeRepository' : 'readRepository',
+    target: { request: kind === 'git' ? `git ${writes ? 'push' : 'fetch'}` : `${request.method} ${suffix || '/'}`, repository } };
+}
+
 function repositoryRoute(url: URL): Route {
+  const route = matchRoute(url);
+  if (!route) throw Error('Unsupported route');
+  return route;
+}
+
+function matchRoute(url: URL): Route | undefined {
   const match = /^\/(git|github)\/([a-zA-Z0-9-]+)\/([a-zA-Z0-9_.-]+)(\/.*)?$/.exec(url.pathname);
-  if (!match) throw Error('Unsupported route');
+  if (!match) return undefined;
   const kind = match[1]!;
   const name = kind === 'git' ? match[3]!.replace(/\.git$/, '') : match[3]!;
   return { kind, repository: `${match[2]}/${name}`.toLowerCase(), suffix: match[4] ?? '' };
@@ -44,9 +63,9 @@ function repositoryRoute(url: URL): Route {
 function authorizeRepositoryRequest(request: GatewayRequest, route: Route, proxy: RepositoryProxy): RepositoryGrant {
   const { method, url } = request;
   const { kind, repository, suffix } = route;
-  if (kind === 'github' && proxy.deniedRequests.has(`${method} /github/${repository}${suffix}`)) throw Error('Request denied by policy');
+  if (kind === 'github' && proxy.deniedRequests.has(`${method} /github/${repository}${suffix}`)) throw new ToolError('TOOL_DENIED');
   const grant = proxy.grants.get(repository);
-  if (!grant || Date.parse(grant.expiresAt) <= Date.now() + 10000) throw Error('Repository access unavailable');
+  if (!grant || Date.parse(grant.expiresAt) <= Date.now() + 10000) throw new ToolError('TOOL_DENIED');
   if (kind === 'git') verifyGitRequest(request, suffix, grant);
   else if (!['GET', 'POST', 'PATCH', 'PUT', 'DELETE'].includes(method) || !suffix) throw Error('Unsupported repository request');
   return grant;
@@ -56,8 +75,11 @@ function verifyGitRequest({ method, url }: GatewayRequest, suffix: string, grant
   const supported = method === 'GET' && suffix === '/info/refs' && ['?service=git-upload-pack', '?service=git-receive-pack'].includes(url.search) ||
     method === 'POST' && ['/git-upload-pack', '/git-receive-pack'].includes(suffix) && !url.search;
   if (!supported) throw Error('Unsupported Git request');
-  const writes = suffix === '/git-receive-pack' || url.search.includes('git-receive-pack');
-  if (writes && grant.permissions.contents !== 'write') throw Error('Repository is read-only');
+  if (pushes({ url }, suffix) && grant.permissions.contents !== 'write') throw new ToolError('TOOL_DENIED');
+}
+
+function pushes({ url }: Pick<GatewayRequest, 'url'>, suffix: string): boolean {
+  return suffix === '/git-receive-pack' || url.search.includes('git-receive-pack');
 }
 
 function repositoryHeaders({ message }: GatewayRequest, { kind }: Route, grant: RepositoryGrant): Record<string, string> {

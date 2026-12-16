@@ -1,4 +1,5 @@
-import { quickstartRuntime } from './runtime.js';
+import { localRunHistory, runTelemetry, withRunTelemetry } from '@intelligent-iterations/ii-agent-runtime/runtime';
+import { packageRoot, quickstartRuntime } from './runtime.js';
 import { createProgress, painter, styleText, terminalMode } from './terminal-style.js';
 import { runQuickstart } from './worker-run.js';
 
@@ -13,7 +14,12 @@ report('Agent: a script standing in for your agent. No model, no key.');
 report(`Grant: read ${tool.grantedPaths.join(', ')}`);
 report('');
 try {
-  await runQuickstart({ runtime: quickstartRuntime, report, progress: createProgress({ stream: process.stdout, mode: stdoutMode, paint }) });
+  // Each run gets a journal in this project's run history, which the console reads, unless src/runtime.ts turns it off.
+  const history = quickstartRuntime.history && localRunHistory(packageRoot);
+  const telemetry = runTelemetry({ history });
+  await withRunTelemetry(telemetry, { runtime: quickstartRuntime.name, worker, configuration: quickstartRuntime },
+    observation => runQuickstart({ runtime: quickstartRuntime, report, progress: createProgress({ stream: process.stdout, mode: stdoutMode, paint }), observation }));
+  if (history) report('See this run: npx ii-agent-runtime console');
 } catch (error) {
   console.error(painter(terminalMode(process.env, process.stderr).color).boldRed(`Quickstart failed: ${error instanceof Error ? error.message : String(error)}`));
   process.exitCode = 1;

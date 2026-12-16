@@ -14,7 +14,8 @@ if (!['check', 'test:package'].includes(mode)) throw Error('Choose check or test
 
 const scratch = mode === 'test:package' ? mkdtempSync(join(tmpdir(), 'ii-runtime-examples-')) : undefined;
 try {
-  const environment = { ...process.env };
+  // Checking the examples runs each quickstart for real; keep those runs out of the user's run history.
+  const environment = { ...process.env, II_RUNTIME_HISTORY_DISABLED: '1' };
   if (scratch) {
     environment.II_RUNTIME_PACKAGE_TARBALL = execFileSync(process.execPath, [
       join(root, 'scripts', 'pack-runtime.mjs'), scratch,

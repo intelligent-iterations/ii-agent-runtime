@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm run build && npm test",
     "prepack": "npm run build",
-    "test": "tsx --test \"src/**/*.test.ts\" \"test/*.test.ts\"",
+    "test": "II_RUNTIME_HISTORY_DISABLED=1 tsx --test \"src/**/*.test.ts\" \"test/*.test.ts\"",
     "test:package": "npm run build && tsx --test test-contract/package.test.ts"
   },
   "files": [

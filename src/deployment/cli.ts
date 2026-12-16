@@ -2,19 +2,25 @@
 import { parseArgs } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { join } from 'node:path';
+import { extname, join } from 'node:path';
 import { createStarter, starterSummary, StarterRefusal, STARTER_HARNESSES, STARTER_TEMPLATE_FOLDERS, type StarterHarness } from '../init/create-starter.js';
+import { compileConfigurationText, parseConfigurationText, type CompiledConfiguration } from '../configuration/runtime-configuration.js';
 import { compileDeployment, writeDeployment } from './compile-deployment.js';
+import { isRuntimeConfiguration, runtimeHost } from './runtime-host.js';
 import { validateDeploymentInfrastructure, planDeployment, applyDeployment } from './deployment-operations.js';
 import { painter, terminalColor } from '../init/terminal-style.js';
 import { terminalText } from '../permissions/format-preflight-report.js';
+import { openConsole } from '../console/console-command.js';
 
 const commands = {
   init: { usage: 'init [directory] [--harness <stand-in|codex>]', description: 'Write a starter runtime into a new directory. Default: agent-runtime. --harness codex writes a Codex starter.', flags: ['harness'], required: [] },
-  compile: { usage: 'compile <host-declaration.json> --output-directory <directory>', description: 'Compile infrastructure from an execution-host declaration.', flags: ['output-directory'], required: ['output-directory'] },
+  compile: { usage: 'compile <runtime.yaml|host-declaration.json> --output-directory <directory>', description: 'Compile the execution host that a runtime configuration or a host declaration declares.', flags: ['output-directory'], required: ['output-directory'] },
   validate: { usage: 'validate <directory>', description: 'Validate infrastructure against provider schemas.', flags: [], required: [] },
   plan: { usage: 'plan <directory> [--destroy]', description: 'Save an infrastructure plan and review digest.', flags: ['destroy'], required: [] },
   apply: { usage: 'apply <directory> --plan-digest <digest>', description: 'Apply a reviewed saved plan. Changes infrastructure.', flags: ['plan-digest'], required: ['plan-digest'] },
+  console: { usage: 'console [--history <directory>]... [--config <path>]... [--port <port>]',
+    description: 'Open a local dashboard of runtimes, runs, permissions and environments from run journals and configuration files.',
+    flags: ['history', 'config', 'port'], required: [] },
 } as const;
 type Command = keyof typeof commands;
 class UsageError extends Error {}
@@ -24,6 +30,8 @@ const starterTemplates = fileURLToPath(new URL('../../templates/', import.meta.u
 const argumentOptions = {
   'output-directory': { type: 'string' }, 'plan-digest': { type: 'string' },
   destroy: { type: 'boolean' }, harness: { type: 'string' }, help: { type: 'boolean', short: 'h' }, format: { type: 'string' },
+  history: { type: 'string', multiple: true }, config: { type: 'string', multiple: true },
+  port: { type: 'string' },
 } as const;
 // Read the requested format even when strict argument parsing will report an error.
 const jsonErrors = parseArgs({ args, options: argumentOptions, allowPositionals: true, strict: false }).values.format === 'json';
@@ -51,7 +59,7 @@ async function main(): Promise<void> {
     console.log(help());
     return;
   }
-  if (!isCommand(name)) throw new UsageError('Specify a supported command: init, compile, validate, plan, apply');
+  if (!isCommand(name)) throw new UsageError('Specify a supported command: init, compile, validate, plan, apply, console');
   if (values.help) {
     console.log(help(name));
     return;
@@ -60,6 +68,14 @@ async function main(): Promise<void> {
     if (positionals.length > 2) throw new UsageError(`Usage: ii-agent-runtime ${commands.init.usage}`);
     validateCommandFlags(name, values);
     initialize(path ?? 'agent-runtime', starterHarness(values.harness), values);
+    return;
+  }
+  if (name === 'console') {
+    if (positionals.length > 1) throw new UsageError(`Usage: ii-agent-runtime ${commands.console.usage}`);
+    validateCommandFlags(name, values);
+    if (values.port !== undefined && !/^[1-9][0-9]{0,4}$/.test(values.port) || Number(values.port) > 65_535)
+      throw new UsageError('--port must be a whole number from 1 to 65535');
+    await openConsole(values, line => console.log(terminalText(line)));
     return;
   }
   if (!path || positionals.length !== 2) throw new UsageError(`Usage: ii-agent-runtime ${commands[name].usage}`);
@@ -136,17 +152,27 @@ function initialize(directory: string, harness: StarterHarness, values: CommandO
 }
 
 function compile(path: string, directory: string, emit: Output): void {
-  const source = readFileSync(path, 'utf8');
-  let declaration: unknown;
-  try { declaration = JSON.parse(source); }
-  catch { throw Error('Execution-host declaration must be valid JSON.'); }
-  const artifact = compileDeployment(declaration);
+  const { declaration, runtime } = readDeclaration(path);
+  const artifact = compileDeployment(runtime ? runtimeHost(runtime) : declaration);
   writeDeployment(directory, artifact);
-  emit({ provider: artifact.provider, configurationDigest: artifact.configurationDigest }, [
-    'COMPILED', `Provider: ${artifact.provider}`, `Configuration: ${artifact.configurationDigest}`,
+  const { id, revision } = runtime?.configuration ?? {};
+  emit({ provider: artifact.provider, configurationDigest: artifact.configurationDigest,
+    ...(runtime ? { runtime: id, revision, setupDigest: runtime.setupDigest } : {}) }, [
+    'COMPILED', ...(runtime ? [`Runtime: ${id}, revision ${revision}`, `Setup: ${runtime.setupDigest}`] : []),
+    `Provider: ${artifact.provider}`, `Configuration: ${artifact.configurationDigest}`,
     `Directory: ${directory}`, 'Next: validate the compiled directory before planning.',
     'Compilation does not validate provider schemas or deploy infrastructure.',
   ]);
+}
+
+/** A runtime configuration is validated in full, so a mistake anywhere in the file stops the host from being compiled. */
+function readDeclaration(path: string): { declaration: unknown; runtime?: CompiledConfiguration } {
+  const source = readFileSync(path, 'utf8');
+  const format = ['.yaml', '.yml'].includes(extname(path).toLowerCase()) ? 'yaml' : 'json';
+  let declaration: unknown;
+  try { declaration = format === 'yaml' ? parseConfigurationText(source, format) : JSON.parse(source); }
+  catch (error) { throw format === 'yaml' ? error : Error('Execution-host declaration must be valid JSON.'); }
+  return isRuntimeConfiguration(declaration) ? { declaration, runtime: compileConfigurationText(source, format) } : { declaration };
 }
 
 main().catch(error => {

@@ -36,7 +36,7 @@ async function run(path: string, branch: string, identity = role!) {
     context: { executionId: 'emulator', attemptId: 'one', inputDigest: 'emulator', deadlineMs: Date.now() + 60000, signal: AbortSignal.timeout(60000) },
     resolveCredential: async () => { throw Error('No backing credential may be resolved'); } });
   const before = cliCalls;
-  const report = await preflightTools(session, { signal: AbortSignal.timeout(60000), timeoutMs: 60000, inspectors: [githubPermissionPreflight(
+  const report = await preflightTools(session, { record: false, signal: AbortSignal.timeout(60000), timeoutMs: 60000, inspectors: [githubPermissionPreflight(
     async (repository, ref) => ({ repository, branch: ref, actionsEnabled: true, complete: true, source: 'github:recorded-fixture',
       observedAt: Date.now(), workflows: [{ path: '.github/workflows/deploy.yml', content: workflow(identity) }] }),
     { workflowIdentity: assessor })] });

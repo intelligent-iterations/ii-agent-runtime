@@ -364,7 +364,7 @@ is the read-only live runs above, their recorded responses and sample workflows.
 ## Verify
 
 ```sh
-npm run check          # TypeScript + 23 tests: the recorded demo, sample agents, GCP adapter with recorded responses, GitHub reads, CLI exit codes, setup errors
+npm run check          # TypeScript + 26 tests: the recorded demo, sample agents, GCP adapter with recorded responses, GitHub reads, CLI exit codes, setup errors
 npm run test:demo      # the demo's own command against the recorded GitHub responses: YES for broad, CLEAR for restricted, no network or token
 GITHUB_TOKEN=$(gh auth token) npm run demo   # the live comparison above
 npm run test:package   # packed runtime, copy outside the repository, install, checks, recorded demo, build, compiled CLI
@@ -385,4 +385,4 @@ There are no runtime source changes in this example. See
 
 ## Run telemetry
 
-Set `II_TELEMETRY_FILE` to a writable JSONL path before running the checker. A comparison writes one record for each grants file it checks. [Run telemetry](../../RUNTIME_GUIDE.md#run-telemetry)
+Each grants file the checker checks is one run in the local run history that the console reads, with its workflow reads, preflight report and admission decision; set `II_RUNTIME_HISTORY_DISABLED=1` to keep none or `II_RUNTIME_HISTORY_DIR` to move it. Set `II_TELEMETRY_FILE` to a writable JSONL path to also get one summary record for each. [Run telemetry](../../RUNTIME_GUIDE.md#run-telemetry)

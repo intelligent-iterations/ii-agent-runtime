@@ -100,7 +100,7 @@ function sourceRelative(root: string, path: string): string {
 // Core policy and contracts stay provider-neutral even where they share a capability folder with adapters.
 function isNeutral(path: string): boolean {
   return /^(?:admission|configuration|telemetry)\//.test(path) ||
-    /^(?:execution\/(?:execution-target|execution-artifacts|worker-resources)|permissions\/(?:credential-bindings|invocation-catalog|preflight-inspection|tool-preflight|tool-session)|model-access\/(?:model-budget|model-session))\.ts$/.test(path);
+    /^(?:execution\/(?:execution-target|execution-artifacts|worker-resources)|permissions\/(?:authority-graph|credential-bindings|invocation-catalog|preflight-inspection|tool-preflight|tool-session)|model-access\/(?:model-budget|model-session))\.ts$/.test(path);
 }
 
 function staticSpecifier(node: ts.Node): string | undefined {

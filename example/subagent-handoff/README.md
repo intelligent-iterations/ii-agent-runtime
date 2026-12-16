@@ -228,7 +228,7 @@ the wiring and the checks work, not how a real model behaves.
 | Worker process and its input and output | [agent-worker.ts](src/agents/agent-worker.ts) |
 | Authority and outcome reports | [handoff-report.ts](src/handoff-report.ts) |
 | The agent loop (Responses protocol, tool calls over HTTP) | `worker/agent.mjs` |
-| The live model (the runtime's OpenAI adapter), its limits and usage | `src/model.ts` |
+| The live model (the runtime's OpenAI adapter), its limits and usage | `src/agents/handoff-model-session.ts` |
 | The demo: broad and restricted setups and the outcome checks | `src/handoff-demo.ts` |
 | Test doubles: scripted planner and coder, OpenAI interceptor | `test/scripted-model.ts` |
 
@@ -303,3 +303,5 @@ grant were refused with HTTP 403. OpenAI reported 24 requests, 26,984 input toke
 ## Run telemetry
 
 Set `II_TELEMETRY_FILE` to a writable JSONL path before running a handoff. Each broad or restricted setup writes its own record with measurements from its planner and coder. [Run telemetry](../../RUNTIME_GUIDE.md#run-telemetry)
+
+`npm run demo` (one run per setup) and `npm start` also record their runs in the run history the local console reads: both agents' tool sessions, every tool call with the gateway's decision, the model requests and the handoff. Set `II_RUNTIME_HISTORY_DISABLED=1` to turn that off, or `II_RUNTIME_HISTORY_DIR` to record somewhere else.

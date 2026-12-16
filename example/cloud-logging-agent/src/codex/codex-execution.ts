@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dockerTofuTarget, executionServices, type ExecutionTarget, type Isolation, type Worker, type WorkerResources } from '@intelligent-iterations/ii-agent-runtime/pipeline';
@@ -10,7 +10,20 @@ import type { CloudLoggingQuery } from '../logging/cloud-logging-query.js';
 import type { CloudLoggingGateway, CloudLoggingGatewayBinding } from '../logging/cloud-logging-gateway.js';
 import { loadWorkerFiles } from './worker-files.js';
 
-function createCodexRuntime(settings: CloudLoggingSettings, parentDirectory: string, signal: AbortSignal) {
+// The worker installs Codex from its lockfile, and run.mjs checks that it is this version.
+const CODEX_VERSION: string = JSON.parse(readFileSync(new URL('../../worker/package.json', import.meta.url), 'utf8')).dependencies['@openai/codex'];
+
+/** What the run journal says about a Codex run: the harness and model, and the isolated worker's image and limits. */
+export function codexRunContext(settings: CloudLoggingSettings) {
+  const { sandbox, codex } = cloudLoggingRuntime(settings);
+  return {
+    ...(codex.model ? { harness: { name: 'codex', version: CODEX_VERSION, model: codex.model } } : {}),
+    ...(sandbox.image ? { worker: { ...sandbox, image: sandbox.image } } : {}),
+    limits: codex.budget,
+  };
+}
+
+function createCodexRuntime(settings: CloudLoggingSettings, parentDirectory: string, { signal, telemetry }: Pick<CodexRunOptions, 'signal' | 'telemetry'>) {
   const { sandbox, codex } = cloudLoggingRuntime(settings);
   const resources: WorkerResources = {
     ...sandbox,
@@ -58,7 +71,13 @@ export async function runCodexWorker(settings: CloudLoggingSettings, runOptions:
   try {
     await executeWorker(run, settings, runOptions);
   } finally {
-    await closeWorker(run);
+    try {
+      await closeWorker(run);
+      runOptions.telemetry.record('supervisor', 'cleanup.completed');
+    } catch (error) {
+      runOptions.telemetry.record('supervisor', 'cleanup.failed');
+      throw error;
+    }
   }
 }
 
@@ -72,26 +91,36 @@ function assertCodexHost(settings: CloudLoggingSettings): void {
 }
 
 async function executeWorker(run: CodexWorkerRun, settings: CloudLoggingSettings, runOptions: CodexRunOptions): Promise<void> {
-  const { signal } = runOptions;
+  const { signal, telemetry } = runOptions;
   const { deadlineMs } = run;
-  const runtime = createCodexRuntime(settings, run.parentDirectory, signal);
+  const runtime = createCodexRuntime(settings, run.parentDirectory, runOptions);
   run.target = runtime.target;
   runOptions.progress('Preparing isolated Codex worker...');
   const worker = await runtime.target.provision(runtime.resources, { signal, deadlineMs });
+  telemetry.record('supervisor', 'worker.provisioned');
   await installWorker(worker, signal);
   const isolation = await worker.isolate();
   run.isolation = isolation;
+  telemetry.record('supervisor', 'worker.isolated');
   const model = runtime.openModel();
-  runOptions.telemetry.observeModel(model.snapshot);
   const gateway = await runOptions.openGateway({ address: isolation.address, model, deadlineMs });
   run.gateway = gateway;
   runOptions.reportGrant();
   await isolation.connect(gateway.port);
-  runOptions.progress(await worker.run({
-    command: 'node', args: ['/workspace/repository/run.mjs'],
-    input: JSON.stringify({ endpoint: gateway.endpoint, token: gateway.token, model: settings.model, query: runOptions.query }),
-    timeoutMs: Math.max(1, deadlineMs - Date.now()), maxOutputBytes: 1_048_576, signal,
-  }));
+  telemetry.record('supervisor', 'agent.started');
+  let output: string;
+  try {
+    output = await worker.run({
+      command: 'node', args: ['/workspace/repository/run.mjs'],
+      input: JSON.stringify({ endpoint: gateway.endpoint, token: gateway.token, model: settings.model, query: runOptions.query }),
+      timeoutMs: Math.max(1, deadlineMs - Date.now()), maxOutputBytes: 1_048_576, signal,
+    });
+  } catch (error) {
+    telemetry.record('supervisor', 'agent.failed');
+    throw error;
+  }
+  telemetry.record('supervisor', 'agent.completed');
+  runOptions.progress(output);
 }
 
 async function installWorker(worker: Worker, signal: AbortSignal): Promise<void> {

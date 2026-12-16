@@ -1,3 +1,4 @@
+import { validAuthorityGraph } from './authority-graph.js';
 import { ToolError, toolSnapshot } from './tool-session.js';
 import type { PreflightCheck, PreflightEvidence, PreflightInput, PreflightInspector } from './tool-preflight.js';
 
@@ -54,7 +55,8 @@ function validCheck(check: PreflightCheck | undefined, tools: string[]): check i
   return !!check && ['finding', 'clear', 'unknown', 'not-applicable'].includes(check.status)
     && ['info', 'warning', 'high'].includes(check.severity) && Array.isArray(check.evidence)
     && Array.isArray(check.tools) && check.tools.every(name => tools.includes(name))
-    && Array.isArray(check.path) && Array.isArray(check.limitations) && typeof check.summary === 'string';
+    && Array.isArray(check.path) && Array.isArray(check.limitations) && typeof check.summary === 'string'
+    && (check.graph === undefined || validAuthorityGraph(check.graph));
 }
 
 function hasRequiredEvidence(check: PreflightCheck, maxAge: number): boolean {

@@ -9,7 +9,9 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import type { ExecutionTarget, Worker } from '@intelligent-iterations/ii-agent-runtime/pipeline';
-import { quickstartRuntime } from './runtime.js';
+import { runTelemetry, withRunTelemetry } from '@intelligent-iterations/ii-agent-runtime/runtime';
+import { listRunHistory, readRunHistory } from '@intelligent-iterations/ii-agent-runtime/telemetry';
+import { quickstartRuntime, type QuickstartRuntime } from './runtime.js';
 import { runQuickstart } from './worker-run.js';
 
 const execute = promisify(execFile);
@@ -80,4 +82,50 @@ test('cleans up and fails when the agent command fails', async () => {
   const runtime = { ...quickstartRuntime, agent: { ...quickstartRuntime.agent, args: ['/workspace/repository/missing.mjs'] } };
   await assert.rejects(runQuickstart({ runtime, report: () => {}, createTarget: () => interceptedDockerTarget(events) }));
   assert.deepEqual(events.slice(-2), ['close isolation', 'close target']);
+});
+
+/** Runs the quickstart as cli.ts does, with its journal in a temporary run history, and returns the one run recorded there. */
+async function recordedRun(runtime: QuickstartRuntime) {
+  const history = mkdtempSync(join(tmpdir(), 'quickstart-history-'));
+  try {
+    await withRunTelemetry(runTelemetry({ history }), { runtime: runtime.name, worker: runtime.worker, configuration: runtime },
+      observation => runQuickstart({ runtime, report: () => {}, createTarget: () => interceptedDockerTarget([]), observation })).catch(() => {});
+    const { runs } = listRunHistory(history);
+    assert.equal(runs.length, 1);
+    return readRunHistory(runs[0]!.runId, history)!;
+  } finally { rmSync(history, { recursive: true, force: true }); }
+}
+
+// The target is a stand-in here; the runtime's own targets also record where the worker ran and each deployment step.
+test('records the run in a journal: worker, admission, each tool call and its verdict, the probe and cleanup', async () => {
+  const runtime = { ...quickstartRuntime, agent: { ...quickstartRuntime.agent, networkProbe: 'http://127.0.0.1:9' } };
+  const { run, events } = await recordedRun(runtime);
+  assert.equal(run.status, 'succeeded');
+  assert.deepEqual(run.worker, quickstartRuntime.worker);
+  assert.equal(run.harness, undefined, 'the stand-in agent is not a model harness');
+  assert.deepEqual(events.map(({ source, type }) => `${source}:${type}`), [
+    'supervisor:worker.provisioned', 'supervisor:worker.isolated',
+    'runtime:preflight.completed', 'runtime:tools.admitted', 'supervisor:agent.started',
+    'gateway:tool.started', 'gateway:tool.completed', 'gateway:tool.started', 'gateway:tool.completed',
+    'supervisor:agent.completed', 'agent:worker.network.blocked', 'supervisor:cleanup.completed', 'gateway:gateway.usage',
+  ]);
+  const data = (type: string) => events.filter(event => event.type === type).map(event => event.data);
+  assert.deepEqual(data('tools.admitted')[0]!.requiredChecks, ['host-files.granted-paths', 'host-files.secret-names']);
+  assert.deepEqual(data('tool.completed').map(({ tool, path, verdict, status }) => ({ tool, path, verdict, status })), [
+    { tool: 'readHostFile', path: 'welcome.txt', verdict: 'allowed', status: 200 },
+    { tool: 'readHostFile', path: 'private-notes.txt', verdict: 'refused', status: 403 },
+  ]);
+  assert.deepEqual(data('worker.network.blocked'), [{ probe: 'http://127.0.0.1:9' }]);
+  assert.equal(data('gateway.usage')[0]!.requests, 2);
+  // References and decisions only: no file contents.
+  assert.doesNotMatch(JSON.stringify(events), /Hello from the host|does not cover this file/);
+});
+
+test('records a refused admission when the grant names a file the tool cannot read, and starts no agent', async () => {
+  const { run, events } = await recordedRun({ ...quickstartRuntime, tool: { ...quickstartRuntime.tool, grantedPaths: ['missing.txt'] } });
+  assert.equal(run.status, 'failed');
+  const denial = events.find(event => event.type === 'admission.denied');
+  assert.deepEqual(denial?.data.failedChecks, ['host-files.granted-paths']);
+  assert.ok(!events.some(event => event.type === 'agent.started' || event.type === 'tools.admitted'));
+  assert.equal(events.at(-1)?.type, 'cleanup.completed');
 });

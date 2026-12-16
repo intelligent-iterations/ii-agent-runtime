@@ -1,7 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { admitToolSession, createToolSession, preflightTools } from '@intelligent-iterations/ii-agent-runtime/runtime';
 import { openWorkerGateway } from '@intelligent-iterations/ii-agent-runtime/tools';
+import { listRunHistory, readRunHistory } from '@intelligent-iterations/ii-agent-runtime/telemetry';
 import { CODER, defineHandoffRuntime, PLANNER } from '../src/runtime.js';
 import { projectFiles, workspaceTools } from '../src/workspace/workspace-tools.js';
 import { runHandoff } from '../src/handoff/handoff-workflow.js';
@@ -50,14 +54,28 @@ test('a handoff naming files outside the coder\'s bound is refused and the coder
       arguments: JSON.stringify({ project: NAME, summary: 'Change the test command', plan: 'Edit package.json scripts.test.', files: ['package.json'] }) }]
     : [{ type: 'message', id: `msg_${turn}`, role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'done', annotations: [] }] }]);
   let coderStarted = false;
-  const result = await runHandoff({ ...options(root), coderWritablePaths: SOURCES,
-    models: subject => { if (subject === CODER) coderStarted = true; return planner; } });
-  assert.deepEqual(result.handoff!.refusedFiles, ['package.json']);
-  assert.deepEqual(result.handoff!.grantedFiles, []);
-  assert.equal(result.coder, undefined);
-  assert.equal(coderStarted, false);
-  assert.equal(result.after, 1);
-  assert.equal(read('package.json'), manifest);
+  const history = mkdtempSync(join(tmpdir(), 'subagent-handoff-history-'));
+  try {
+    const result = await runHandoff({ ...options(root), coderWritablePaths: SOURCES, history,
+      models: subject => { if (subject === CODER) coderStarted = true; return planner; } });
+    assert.deepEqual(result.handoff!.refusedFiles, ['package.json']);
+    assert.deepEqual(result.handoff!.grantedFiles, []);
+    assert.equal(result.coder, undefined);
+    assert.equal(coderStarted, false);
+    assert.equal(result.after, 1);
+    assert.equal(read('package.json'), manifest);
+    // The run's journal shows the refusal, and only the planner's session and span.
+    const [run] = listRunHistory(history).runs;
+    const journal = readRunHistory(run!.runId, history)!;
+    assert.equal(journal.run.status, 'failed');
+    const types = journal.events.map(event => event.type);
+    assert.deepEqual(journal.events.filter(event => event.type === 'handoff.refused').map(event => event.data), [{ event: 'handoff.task.created',
+      routedTo: [CODER], grantedFiles: [], refusedFiles: ['package.json'], reason: 'no-writable-files' }]);
+    assert.deepEqual(journal.events.filter(event => event.type === 'tools.admitted').map(event => event.data.subject), [PLANNER]);
+    assert.deepEqual(journal.events.filter(event => event.type.startsWith('agent.')).map(event => `${event.type} ${event.data.id}`),
+      ['agent.started planner', 'agent.completed planner']);
+    assert.ok(!types.includes('handoff.routed'));
+  } finally { rmSync(history, { recursive: true, force: true }); }
 }));
 
 test('the planner gateway exposes no write tool and denies writes', () => withSampleWorkspace(async root => {
@@ -89,7 +107,7 @@ async function openPlannerGateway(root: string) {
   const session = createToolSession({ subject: PLANNER, tools: [...tools.values()], grants: system.grants[PLANNER],
     context: { executionId: 'test', attemptId: '1', inputDigest: 'sha256:test', deadlineMs, signal },
     resolveCredential: async () => { resolutions++; return { values: { handle: 'local-handle-never-returned' }, expiresAt: deadlineMs }; } });
-  admitToolSession(session, await preflightTools(session, { inspectors: [], signal }), []);
+  admitToolSession(session, await preflightTools(session, { record: false, inspectors: [], signal }), []);
   const gateway = await openWorkerGateway({ address: '127.0.0.1', grants: [], tools: session, signal,
     model: { respond: async () => new Response(null, { status: 403 }) } });
   return { gateway, resolutionCount: () => resolutions };

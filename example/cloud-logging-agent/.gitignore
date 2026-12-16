@@ -3,4 +3,4 @@ dist/
 config.json
 .env
 .state/
-.linux-host-tmp/
+.linux-host-tmp*/

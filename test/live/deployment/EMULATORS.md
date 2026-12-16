@@ -48,10 +48,10 @@ install their Linux plugins independently. Use only disposable emulator instance
   (or set `II_EMULATOR_RUNNER_IMAGE`), then run
   `python3 test/live/deployment/azure.py`. TLS trust is confined to its Linux runner.
 - GCP: `python3 test/live/deployment/gcp.py` with Docker available.
-- OCI: `go -C test/live/deployment/oci-emulator test -v -count=1 .` with Go 1.26.10+.
+- OCI: `go -C test/live/deployment/oci-emulator test -v -count=1 .` with Go 1.26.12+.
   The provider's IPv6 polling makes this take approximately four minutes.
 - DigitalOcean: `go -C test/live/deployment/digitalocean-emulator test -v -count=1 .`
-  with Go 1.26.10+.
+  with Go 1.26.12+.
 - Hetzner: `python3.12 test/live/deployment/hetzner.py`. The harness checks out the
   exact upstream revision, installs it in an isolated venv, and owns its database,
   synthetic key/firewall, process and listener. Python 3.12+, Git and ssh-keygen
@@ -69,5 +69,4 @@ external-emulator deployment checks.
 - [Gravel](https://github.com/gravel-project/gravel/tree/v0.10.3/cloud/digitalocean/dotest)
 - [hcloud-mock](https://github.com/koval01/hcloud-mock/tree/89beaa1394bc360316f0272b0dcd55f3905cd669)
 
-The verification index and logs are under `docs/evidence/multicloud/` in this
-internal repository. Hetzner uses the upstream emulator by default.
+Verification logs are not part of the public repository. Hetzner uses the upstream emulator by default.

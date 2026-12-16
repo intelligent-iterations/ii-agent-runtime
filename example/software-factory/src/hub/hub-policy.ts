@@ -1,4 +1,4 @@
-import { compileFactoryRuntime, type CompiledFactoryRuntime } from '../runtime.js';
+import { compileFactoryRuntime, type CompiledFactoryRuntime, type FactoryTelemetry } from '../runtime.js';
 import type { IssueTriggerOptions } from '../intake/github-issue-intake.js';
 import type { HubManifest } from './hub-files.js';
 import { HUB_JOB_OVERHEAD_MINUTES } from './hub-layout.js';
@@ -32,7 +32,7 @@ const SETTINGS: Record<string, string[] | null> = {
   limits: ['enabled', 'maxConcurrent', 'maxRunsPerIssue', 'maxRunsPerMonth', 'maxWorkflowRunNumber', 'maxWorkflowAttempts', 'timeoutMinutes',
     'maxModelRequests', 'maxInputTokensPerRequest', 'maxOutputTokensPerRequest', 'maxModelCostMicrousdPerRun', 'maxCostMicrousdPerMonth',
     'inputMicrousdPerMillionTokens', 'outputMicrousdPerMillionTokens', 'runnerMicrousdPerMinute'],
-  artifacts: ['provider', 'retentionDays', 'maxBytes'],
+  artifacts: ['provider', 'retentionDays', 'maxBytes', 'runHistory'],
   imageVerification: ['signerRepository'],
 };
 
@@ -80,8 +80,15 @@ const whole = (value: unknown, [minimum, maximum]: readonly [number, number], na
   if (!Number.isSafeInteger(value) || (value as number) < minimum || (value as number) > maximum) throw Error(`${name} must be a whole number from ${minimum} to ${maximum}`);
   return value as number;
 };
-/** How the hub workflow runs: how many issue events may start a job, and what evidence each job keeps. */
-export interface HubLaunchSettings { trigger: IssueTriggerOptions; evidence: { retentionDays: number; maxBytes: number } }
+const flag = (value: unknown, name: string): boolean => {
+  if (typeof value !== 'boolean') throw Error(`${name} must be true or false`);
+  return value;
+};
+/**
+ * How the hub workflow runs: how many issue events may start a job, and what evidence each job keeps. `runHistory` adds the
+ * run's journal to that evidence, so the console can open the run after the job's machine is gone.
+ */
+export interface HubLaunchSettings { trigger: IssueTriggerOptions; evidence: { retentionDays: number; maxBytes: number; runHistory: boolean } }
 export function hubLaunchSettings(policy: string): HubLaunchSettings {
   return launchSettings(readHubPolicy(policy));
 }
@@ -92,7 +99,7 @@ function launchSettings(hubPolicy: Record<string, any>): HubLaunchSettings {
     trigger: { startLimits: { maxRunNumber: whole(hubPolicy.limits?.maxWorkflowRunNumber, [1, 100000], 'limits.maxWorkflowRunNumber'),
       maxAttempts: whole(hubPolicy.limits?.maxWorkflowAttempts, [1, 3], 'limits.maxWorkflowAttempts') } },
     evidence: { retentionDays: whole(hubPolicy.artifacts?.retentionDays ?? 7, [1, 30], 'artifacts.retentionDays'),
-      maxBytes: whole(hubPolicy.artifacts?.maxBytes ?? 1048576, [1024, 10485760], 'artifacts.maxBytes') },
+      maxBytes: whole(hubPolicy.artifacts?.maxBytes ?? 1048576, [1024, 10485760], 'artifacts.maxBytes'), runHistory: flag(hubPolicy.artifacts?.runHistory ?? false, 'artifacts.runHistory') },
   };
 }
 
@@ -109,10 +116,10 @@ export function hubPolicy(defaults: Record<string, unknown>): string {
 /** Hub runs that can start before any admission check; each costs at least one billed runner minute. */
 export const DEFAULT_HUB_RUN_LIMIT = 10000;
 
-interface HubPolicyTarget { target: string; telemetryFile?: string | undefined }
+interface HubPolicyTarget { target: string; telemetry?: FactoryTelemetry }
 
 /** Compile the organization policy for the repository named by one hub issue. */
-export function compileHubPolicy(policy: string, manifest: HubManifest, { target, telemetryFile }: HubPolicyTarget): CompiledFactoryRuntime {
+export function compileHubPolicy(policy: string, manifest: HubManifest, { target, telemetry }: HubPolicyTarget): CompiledFactoryRuntime {
   const policyDocument = readHubPolicy(policy);
   hubImageSettings(policyDocument);
   launchSettings(policyDocument);
@@ -128,7 +135,7 @@ export function compileHubPolicy(policy: string, manifest: HubManifest, { target
     launchPolicy,
     limits: runtimeLimits(policyDocument.limits ?? {}),
   };
-  return compileFactoryRuntime(JSON.parse(JSON.stringify(declaration)), telemetryFile);
+  return compileFactoryRuntime(JSON.parse(JSON.stringify(declaration)), telemetry);
 }
 
 function requireLaunchPolicy(hubPolicy: Record<string, any>) {

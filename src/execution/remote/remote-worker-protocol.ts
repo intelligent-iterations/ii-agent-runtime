@@ -57,7 +57,8 @@ class RemoteWorkerOperations {
       if (this.worker) throw Error('Worker already provisioned');
       const resources = value as WorkerResources;
       this.worker = await this.target.provision(resources,
-        { signal: this.active.signal, deadlineMs: Date.now() + resources.timeoutSeconds * 1_000 });
+        // The run is recorded where it was started, not on the worker's machine.
+        { signal: this.active.signal, deadlineMs: Date.now() + resources.timeoutSeconds * 1_000, record: false });
       return { workspace: this.worker.workspace };
     }
     if (operation === 'close') return this.close();

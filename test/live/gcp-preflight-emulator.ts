@@ -86,7 +86,7 @@ try {
   assert.ok(troubleshootingStatuses.every(status => status === 406), 'Pinned emulator rejects Policy Troubleshooter requests with HTTP 406');
   assert.ok(evidence.resources.some(item => item.limitations?.some(limit => limit.includes('Policy Troubleshooter is unavailable'))));
   result.policyTroubleshooter = 'unavailable in upstream emulator (HTTP 406)';
-  const report = await preflightTools(session, { signal, inspectors: [gcpPermissionPreflight(async () => evidence)] });
+  const report = await preflightTools(session, { record: false, signal, inspectors: [gcpPermissionPreflight(async () => evidence)] });
   assert.equal(report.checks.find(item => item.id === 'gcp.startup-code')?.status, 'unknown');
   assert.throws(() => admitToolSession(session, report), /PREFLIGHT_REQUIREMENT_UNMET/);
   assert.equal(resolutions, 0);
@@ -96,7 +96,7 @@ try {
   const read = defineTool({ name: 'read-instance', operation: gcpCompute({ fetch: transport }).getInstance,
     credential: { provider: 'gcp', resource: 'emulator', key: 'synthetic', assignment: subject } });
   const prepared = await prepareTools({ subject, tools: [read], context, grants: [createGrant({ subject, tool: read, resources })],
-    resolveCredential: async () => { resolutions++; return { values: { accessToken: 'synthetic-execution-key' }, expiresAt: context.deadlineMs }; } });
+    resolveCredential: async () => { resolutions++; return { values: { accessToken: 'synthetic-execution-key' }, expiresAt: context.deadlineMs }; } }, { record: false });
   const gateway = await openWorkerGateway({ address: '127.0.0.1', grants: [], tools: prepared.session, signal,
     model: { respond: async () => { throw Error('Model not used'); } } });
   try {

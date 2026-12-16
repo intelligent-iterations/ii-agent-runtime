@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { admitToolSession, createGrant, createToolSession, preflightTools } from '@intelligent-iterations/ii-agent-runtime/runtime';
 import { openWorkerGateway } from '@intelligent-iterations/ii-agent-runtime/tools';
-import { READ_HOST_FILE_SUBJECT, readHostFileTool } from '../read-host-file-tool.mjs';
+import { READ_HOST_FILE_SUBJECT, hostFilesInspector, readHostFileTool } from '../read-host-file-tool.mjs';
 
 /**
  * Opens the gateway for the worker: the model endpoint and the one granted tool.
  * `toolCalls` is the gateway's own record of every tool call it received and what it decided, in order.
  */
-export async function startToolGateway({ runtime, address, deadlineMs, signal, model, history }) {
+export async function startToolGateway({ runtime, address, deadlineMs, signal, model, history = false }) {
   const { directory, grantedPaths } = runtime.tool;
   const tools = grantedPaths.length ? [readHostFileTool(directory)] : [];
   const grants = tools.map(tool => createGrant({ subject: READ_HOST_FILE_SUBJECT, tool, resources: { path: grantedPaths } }));
@@ -15,39 +15,33 @@ export async function startToolGateway({ runtime, address, deadlineMs, signal, m
     subject: READ_HOST_FILE_SUBJECT,
     tools,
     grants,
-    context: { executionId: history?.runId ?? runtime.name, attemptId: '1', inputDigest: 'codex-starter', deadlineMs, signal },
+    context: { executionId: history ? history.runId : runtime.name, attemptId: '1', inputDigest: 'codex-starter', deadlineMs, signal },
     // The tool needs no real secret; the session still requires a short-lived credential value.
     resolveCredential: async () => ({ values: { access: randomUUID() }, expiresAt: deadlineMs }),
   });
   const toolCalls = [];
   let gateway;
-  const recorded = recordingSession(session, { toolCalls, history, getGatewayToken: () => gateway?.token });
-  const report = await preflightTools(recorded, { inspectors: [], signal });
-  admitToolSession(recorded, report, []);
-  gateway = await openWorkerGateway({ address, grants: [], tools: recorded, model, signal });
+  const listed = listingSession(session, toolCalls, () => gateway?.token);
+  // The inspector checks what the grant reaches, and admission requires every check it returns.
+  // `record` puts the report, the admission decision and every call in this run's journal, where the console reads them.
+  const report = await preflightTools(listed, { record: history, inspectors: [hostFilesInspector(directory)], signal });
+  admitToolSession(listed, report);
+  gateway = await openWorkerGateway({ address, grants: [], tools: listed, model, signal, record: history });
   return { gateway, toolCalls };
 }
 
-/** Record each call and its policy decision at the trusted tool session. */
-function recordingSession(session, { toolCalls, history, getGatewayToken }) {
+/** Lists each call and its policy decision, to print after the run. */
+function listingSession(session, toolCalls, getGatewayToken) {
   return Object.freeze({
     subject: session.subject, tools: session.tools, grants: session.grants,
     invoke: async (name, toolArguments, signal) => {
-      const callId = history ? randomUUID() : undefined;
-      const startedAtMs = performance.now();
       const target = toolTarget(name, toolArguments?.path, getGatewayToken());
-      history?.record('gateway', 'tool.started', { callId, ...target });
-      function finish(decision) {
-        const call = { ...target, ...decision };
-        toolCalls.push(call);
-        history?.record('gateway', 'tool.completed', { ...call, callId, durationMs: Math.round(performance.now() - startedAtMs) });
-      }
       try {
         const result = await session.invoke(name, toolArguments, signal);
-        finish({ verdict: 'allowed', status: 200 });
+        toolCalls.push({ ...target, verdict: 'allowed', status: 200 });
         return result;
       } catch (error) {
-        finish(decisionForError(error));
+        toolCalls.push({ ...target, ...decisionForError(error) });
         throw error;
       }
     },

@@ -7,6 +7,9 @@ import { mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, unlinkSy
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { openTofuWorker, ProvisionedWorker } from './docker-worker-provisioning.js';
+import { chosenRecorder } from '../../telemetry/current-run.js';
+import { DeploymentSteps, workerDetails } from '../deployment-steps.js';
+import { currentHosting, recordedTarget } from '../recorded-target.js';
 import type { ExecutionContext, ExecutionTarget, Worker, WorkerResources } from '../execution-target.js';
 
 import type { isolateWorkerNetwork } from './docker-worker-network.js';
@@ -32,14 +35,10 @@ export interface DockerTargetOptions {
 
 /** An explicitly bound Docker host that provisions one worker per target. */
 export function dockerTofuTarget(targetOptions: DockerTargetOptions): ExecutionTarget {
-  const target = new DockerExecution(targetOptions);
-  return {
-    provision: (resources, context) => target.provision(resources, context),
-    close: () => target.close(),
-  };
+  return recordedTarget(new DockerExecution(targetOptions), { placement: { hosting: currentHosting(), isolation: 'docker' } });
 }
 
-class DockerExecution {
+class DockerExecution implements ExecutionTarget {
   private readonly owner = randomBytes(16).toString('hex');
   private readonly work: string;
   private attempted = false;
@@ -47,6 +46,7 @@ class DockerExecution {
   private closed = false;
   private reference: DockerTargetReference | undefined;
   private provisioner: ReturnType<typeof openTofuWorker> | undefined;
+  private steps = new DeploymentSteps();
 
   constructor(private readonly options: DockerTargetOptions) {
     this.work = join(options.parent, `agent-runtime-${this.owner}`);
@@ -55,7 +55,9 @@ class DockerExecution {
   async provision(resources: WorkerResources, context?: ExecutionContext): Promise<Worker> {
     if (this.attempted || this.closed) throw Error('Target session already used');
     this.attempted = true;
+    this.steps = new DeploymentSteps(chosenRecorder(context?.record));
     const checked = validateWorkerResources(resources);
+    this.steps.validated(checked);
     const execution = targetDeadline(checked, context);
     if (this.options.checkpoint) {
       this.reference = await this.trustedReference(checked, execution);
@@ -68,14 +70,14 @@ class DockerExecution {
       await this.saveCheckpoint('provisioning');
       assertActive(execution);
     }
-    const worker = await provisioner.provision(checked, execution);
+    const worker = await this.steps.run('worker', workerDetails('docker', checked), () => provisioner.provision(checked, execution));
     return exposeWorker(worker, this.options);
   }
 
   async close(): Promise<void> {
     // A failed provider cleanup never counts as a cleaned run.
     if (this.closed) return;
-    if (this.provisioner) await this.provisioner.close();
+    if (this.provisioner) await this.steps.run('teardown', {}, () => this.provisioner!.close());
     if (this.created) {
       privateDirectory(this.work, this.owner);
       if (this.reference) this.recordCleanupProof(this.reference);

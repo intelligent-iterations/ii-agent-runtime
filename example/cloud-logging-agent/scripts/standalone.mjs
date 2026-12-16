@@ -14,8 +14,8 @@ const example = fileURLToPath(new URL('../', import.meta.url));
 const environment = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: '' };
 const run = (command, args, cwd) => execFileSync(command, args, { cwd, env: environment, stdio: 'inherit', timeout: 600000 });
 // Build output, installed packages and local settings stay behind, as in a fresh copy.
-const local = new Set(['node_modules', 'dist', 'config.json', '.env', '.state', '.linux-host-tmp']);
-const copied = path => { const parts = relative(example, path).split(sep); return !local.has(parts[0]) && !parts.includes('node_modules'); };
+const local = new Set(['node_modules', 'dist', 'config.json', '.env', '.state']);
+const copied = path => { const parts = relative(example, path).split(sep); return !local.has(parts[0]) && !parts[0].startsWith('.linux-host-tmp') && !parts.includes('node_modules'); };
 
 // Inside this repository the dependency is file:../.. (the checkout itself); in your own copy it is the GitHub repository.
 const spec = JSON.parse(readFileSync(join(example, 'package.json'), 'utf8')).dependencies[runtimeName];

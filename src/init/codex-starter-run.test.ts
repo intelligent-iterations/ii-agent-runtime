@@ -338,6 +338,16 @@ test('run history retains gateway decisions and Codex child activity under one r
     assert.deepEqual(events.find(event => event.type === 'model.request.completed')?.data.usage,
       { inputTokens: 12_000, outputTokens: 150, cachedInputTokens: 0, reasoningTokens: 0 });
     assert.ok(events.some(event => event.type === 'cleanup.completed'));
+    // The run-context events the console reads, recorded by preflight and admission themselves: the report, then the admitted grants.
+    const admitted = events.find(event => event.type === 'tools.admitted')?.data as { tools: { name: string }[]; grants: unknown[]; requiredChecks: string[] } | undefined;
+    assert.deepEqual(admitted?.tools.map(tool => tool.name), ['readHostFile']);
+    assert.equal(admitted?.grants.length, 1);
+    // The starter's host-files inspector decided both of its checks, and admission required them.
+    assert.deepEqual(admitted?.requiredChecks, ['host-files.granted-paths', 'host-files.secret-names']);
+    const preflight = events.findIndex(event => event.type === 'preflight.completed' && event.data.coverage);
+    assert.ok(preflight >= 0 && preflight < events.findIndex(event => event.type === 'tools.admitted'));
+    const checks = (events[preflight]!.data as { checks: { id: string; status: string }[] }).checks;
+    assert.deepEqual(checks.map(check => [check.id, check.status]), [['host-files.granted-paths', 'clear'], ['host-files.secret-names', 'clear']]);
     const exportLogs = otlpSignals.logs(record, codexOtlpContext).resourceLogs[0]!.scopeLogs[0]!.logRecords;
     assert.equal(new Set(exportLogs.map((log: { traceId: string }) => log.traceId)).size, 1);
     assert.ok(exportLogs.some((log: { eventName: string }) => log.eventName === 'gateway.tool.completed'));

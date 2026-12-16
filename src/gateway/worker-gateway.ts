@@ -4,21 +4,30 @@ import { once } from 'node:events';
 import { isIPv4 } from 'node:net';
 import { ToolError, type ToolSession } from '../permissions/tool-session.js';
 import { assertToolSessionAdmitted } from '../permissions/tool-preflight.js';
+import type { RunContextRecorder } from '../telemetry/run-context.js';
+import { gatewayCallObserver, gatewayFailureStatus, type GatewayCall, type ObserveGatewayCall } from './gateway-call-recorder.js';
+import { GatewayRun } from './gateway-run.js';
 import { MAX_GATEWAY_BYTES, parseGatewayRequest, readGatewayBody, sendGatewayResponse, type GatewayRequest } from './gateway-http.js';
-import { forwardRepositoryRequest, type RepositoryGrant } from './repository-proxy.js';
+import { describeRepositoryRequest, forwardRepositoryRequest, type RepositoryGrant } from './repository-proxy.js';
 
 export type { RepositoryGrant } from './repository-proxy.js';
 
 interface WorkerGatewayOptions {
   address: string;
   grants: RepositoryGrant[];
-  model: { respond(modelRequest: unknown): Promise<Response> };
+  /** A session with a `snapshot`, such as the SDK's own, also puts the model usage on the run's record. */
+  model: { respond(modelRequest: unknown): Promise<Response>; snapshot?: () => unknown };
   signal: AbortSignal;
   fetch?: typeof fetch;
   /** Exact request paths denied by the caller, in addition to credential scope. */
   deniedRequests?: ReadonlyArray<{ method: string; path: string }>;
   /** Scoped mode exposes only these tools. */
   tools?: ToolSession;
+  /**
+   * Where each request is recorded with the gateway's decision. Left out, that is the run the gateway works in, or a run
+   * of its own (see `GatewayRun`). `false` records nothing.
+   */
+  record?: RunContextRecorder | false | undefined;
 }
 
 interface GatewayAccess {
@@ -28,6 +37,7 @@ interface GatewayAccess {
   signal: AbortSignal;
   tools: ToolSession | undefined;
   model: WorkerGatewayOptions['model'];
+  observeCall: ObserveGatewayCall;
   countBytes(size: number): number;
 }
 
@@ -47,6 +57,7 @@ export async function openWorkerGateway(gatewayOptions: WorkerGatewayOptions) {
   const access: GatewayAccess = {
     grants, deniedRequests, fetch: gatewayOptions.fetch ?? fetch, tools: gatewayOptions.tools, model: gatewayOptions.model,
     signal: AbortSignal.any([gatewayOptions.signal, abort.signal]),
+    observeCall: gatewayCallObserver(() => run.recorder(), session.token),
     countBytes: size => session.transferredBytes += size,
   };
   const pending = new Set<Promise<void>>();
@@ -57,11 +68,15 @@ export async function openWorkerGateway(gatewayOptions: WorkerGatewayOptions) {
   });
   const port = await listen(server, gatewayOptions.address);
   session.host = `${gatewayOptions.address}:${port}`;
+  const { model, tools } = gatewayOptions;
+  const snapshot = () => ({ requests: session.requests, transferredBytes: session.transferredBytes });
+  const run = new GatewayRun({ record: gatewayOptions.record, endpoint: session.host, tools, repositories: [...grants.keys()],
+    usage: { gateway: snapshot, ...(model.snapshot ? { model: { session: model, snapshot: () => model.snapshot!() } } : {}) } });
   let closed: Promise<void> | undefined;
   return {
     endpoint: `http://${session.host}`, port, token: session.token,
-    snapshot: () => ({ requests: session.requests, transferredBytes: session.transferredBytes }),
-    close: () => closed ??= closeGateway(server, abort, pending),
+    snapshot,
+    close: () => closed ??= closeGateway(server, abort, pending).finally(() => run.close()),
   };
 }
 
@@ -97,28 +112,50 @@ async function handleRequest(message: IncomingMessage, response: ServerResponse,
   }
   session.active++;
   try {
-    const request = parseGatewayRequest(message, session.host);
-    const upstream = await dispatch(request, access);
+    const request = readableRequest(message, session.host);
+    const upstream = await access.observeCall(describeCall(request, access), () => dispatch(request, access));
     await sendGatewayResponse(upstream, response, access);
   } catch (error) {
     if (response.headersSent) response.destroy();
-    else deny(response, failureStatus(error));
+    else deny(response, gatewayFailureStatus(error));
   } finally {
     session.active--;
   }
 }
 
-async function dispatch(request: GatewayRequest, access: GatewayAccess): Promise<Response> {
+/**
+ * Requests are described before they are authorized, so a refused one is recorded too. Left out, unless a `deniedRequests`
+ * rule refuses them, are tool calls, which describe themselves once read, the list of granted tools, and requests to the
+ * model API, where the model session records the ones it serves.
+ */
+function describeCall(request: GatewayRequest | undefined, { tools, deniedRequests }: GatewayAccess): GatewayCall | undefined {
+  if (!request) return { tool: 'otherRequest', target: { request: 'unreadable' } };
   const { method, url } = request;
-  if (access.deniedRequests.has(`${method} ${url.pathname}`)) throw Error('Request denied by policy');
+  const describedElsewhere = url.pathname.startsWith('/v1/') || tools && (toolListRequest(request) || toolCallRequest(request));
+  if (describedElsewhere && !deniedRequests.has(requestRule(request))) return undefined;
+  return describeRepositoryRequest(request) ?? { tool: 'otherRequest', target: { request: `${method} ${url.pathname}` } };
+}
+
+/** The request, or undefined when its address cannot be read safely, as with a relative path segment. */
+function readableRequest(message: IncomingMessage, host: string): GatewayRequest | undefined {
+  try { return parseGatewayRequest(message, host); } catch { return undefined; }
+}
+
+/** The request as a `deniedRequests` rule names it. */
+function requestRule({ method, url }: GatewayRequest): string {
+  return `${method} ${url.pathname}`;
+}
+
+async function dispatch(request: GatewayRequest | undefined, access: GatewayAccess): Promise<Response> {
+  if (!request) throw Error('Invalid route');
+  const { method, url } = request;
+  if (access.deniedRequests.has(requestRule(request))) throw new ToolError('TOOL_DENIED');
   const tools = access.tools;
   if (tools && toolListRequest(request)) {
     return Response.json(tools.tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })));
   }
-  if (method === 'POST' && !url.search) {
-    if (tools && /^\/tools\/[a-zA-Z0-9._-]+$/.test(url.pathname)) return invokeTool(request, access, tools);
-    if (url.pathname === '/v1/responses') return invokeModel(request, access);
-  }
+  if (tools && toolCallRequest(request)) return invokeTool(request, access, tools);
+  if (method === 'POST' && !url.search && url.pathname === '/v1/responses') return invokeModel(request, access);
   if (tools) throw new ToolError('TOOL_DENIED');
   return forwardRepositoryRequest(request, access);
 }
@@ -127,10 +164,31 @@ function toolListRequest({ method, url }: GatewayRequest): boolean {
   return method === 'GET' && url.pathname === '/tools' && !url.search;
 }
 
+function toolCallRequest({ method, url }: GatewayRequest): boolean {
+  return method === 'POST' && !url.search && /^\/tools\/[a-zA-Z0-9._-]+$/.test(url.pathname);
+}
+
+/** A call whose input cannot be read is recorded too, by its tool alone. */
 async function invokeTool(request: GatewayRequest, access: GatewayAccess, tools: ToolSession): Promise<Response> {
+  const name = request.url.pathname.slice('/tools/'.length);
+  const [read] = await Promise.allSettled([readToolInput(request, access)]);
+  return access.observeCall(describeToolCall(tools, name, read.status === 'fulfilled' ? read.value : undefined), async () => {
+    if (read.status === 'rejected') throw read.reason;
+    return Response.json(await tools.invoke(name, read.value, access.signal));
+  });
+}
+
+async function readToolInput(request: GatewayRequest, access: GatewayAccess): Promise<unknown> {
   if (request.message.headers['content-encoding']) throw new ToolError('TOOL_INVALID_INPUT');
-  const input = await readJsonInput(request, access);
-  return Response.json(await tools.invoke(request.url.pathname.slice('/tools/'.length), input, access.signal));
+  return readJsonInput(request, access);
+}
+
+/** A tool call is described by what its grants are checked against, its resource fields and restricted arguments, and by nothing else it carries. */
+function describeToolCall(tools: ToolSession, name: string, input: unknown): GatewayCall {
+  const values = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const select = (fields: readonly string[]) => Object.fromEntries(fields.map(field => [field, values[field]]));
+  const restricted = tools.grants.filter(grant => grant.tool === name).flatMap(grant => Object.keys(grant.arguments));
+  return { tool: name, target: select(tools.tools.find(tool => tool.name === name)?.resourceFields ?? []), restrictedArguments: select(restricted) };
 }
 
 async function invokeModel(request: GatewayRequest, access: GatewayAccess): Promise<Response> {
@@ -152,12 +210,6 @@ function authenticated(header: string | undefined, secret: string): boolean {
   }
   const bytes = Buffer.from(candidate);
   return bytes.length === secret.length && timingSafeEqual(bytes, Buffer.from(secret));
-}
-
-function failureStatus(error: unknown): number {
-  if (!(error instanceof ToolError)) return 502;
-  if (error.code === 'TOOL_DENIED') return 403;
-  return error.code === 'TOOL_INVALID_INPUT' ? 400 : 502;
 }
 
 function deny(response: ServerResponse, status: number): void {

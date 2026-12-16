@@ -47,9 +47,9 @@ export async function runLoggingCommand(context: LoggingRunContext, request: Log
   }
 }
 
-async function openLoggingGateway({ settings, google, terminal, signal, telemetry }: LoggingRunContext,
+async function openLoggingGateway({ settings, google, terminal, signal }: LoggingRunContext,
   worker: CloudLoggingGatewayBinding): Promise<CloudLoggingGateway> {
-  const gateway = await startGateway({
+  return startGateway({
     project: settings.project,
     resourceType: settings.resourceType,
     resource: settings.resource,
@@ -59,8 +59,6 @@ async function openLoggingGateway({ settings, google, terminal, signal, telemetr
     signal,
     hostLog: line => terminal.writeError(line),
   });
-  telemetry.observeGateway(gateway.snapshot);
-  return gateway;
 }
 
 async function printLogRead(gateway: CloudLoggingGateway, { settings, query }: { settings: CloudLoggingSettings; query: CloudLoggingQuery },

@@ -29,6 +29,9 @@ export function agentCostCeilingMicrousd(modelSettings: LiveModelConfig): number
 
 export const dollars = (microusd: number) => `$${(microusd / 1_000_000).toFixed(microusd > 0 && microusd < 10_000 ? 4 : 2)}`;
 
+/** Called as each model request starts and completes; the run journal records it as `model.request.started`/`.completed`. */
+export type ModelObserver = NonNullable<Parameters<typeof executionServices.codexModelGateway>[0]['observe']>;
+
 export interface LiveModelSession extends ModelSession {
   snapshot(): ReturnType<ReturnType<typeof executionServices.codexModelGateway>['snapshot']>;
 }
@@ -36,15 +39,16 @@ export interface LiveModelSession extends ModelSession {
 /**
  * The runtime's OpenAI Responses adapter (`executionServices.codexModelGateway`) with this example's limits. The API
  * key stays in this trusted process; agents get only a gateway token. `fetch` is for tests, which intercept the
- * adapter's calls to api.openai.com; the CLI never passes it.
+ * adapter's calls to api.openai.com; the CLI never passes it. `observe` sees each request's ID, model, outcome and usage.
  */
-export function liveModel(modelSettings: LiveModelConfig, signal: AbortSignal, options: { fetch?: typeof fetch } = {}): LiveModelSession {
+export function liveModel(modelSettings: LiveModelConfig, signal: AbortSignal,
+  options: { fetch?: typeof fetch; observe?: ModelObserver } = {}): LiveModelSession {
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) throw Error('Set OPENAI_API_KEY on the trusted host for a live run');
   for (const key of ['inputMicrousdPerMillionTokens', 'outputMicrousdPerMillionTokens'] as const)
     if (!Number.isSafeInteger(modelSettings[key]) || modelSettings[key] <= 0) throw Error(`Set ${key} to the selected model rate`);
   const gateway = executionServices.codexModelGateway({ model: modelSettings.model, apiKey: () => apiKey, signal,
-    ...(options.fetch ? { fetch: options.fetch } : {}),
+    ...(options.fetch ? { fetch: options.fetch } : {}), ...(options.observe ? { observe: options.observe } : {}),
     limits: { ...MODEL_LIMITS, inputMicrousdPerMillionTokens: modelSettings.inputMicrousdPerMillionTokens,
       outputMicrousdPerMillionTokens: modelSettings.outputMicrousdPerMillionTokens } });
   return {

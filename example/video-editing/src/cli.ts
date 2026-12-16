@@ -2,10 +2,10 @@
 // host with OpenTofu, Python 3.11+ and the Docker CLI: node dist/src/cli.js --config config.json
 import {readFileSync} from 'node:fs';
 import {dirname,relative,resolve} from 'node:path';
-import { withRunTelemetry } from '@intelligent-iterations/ii-agent-runtime/runtime';
+import { localRunHistory } from '@intelligent-iterations/ii-agent-runtime/runtime';
 import {parseVideoRenderSettings,VideoRenderSettingsError} from './video-render-settings.js';
-import {renderProject} from './render/render-project.js';
-import { defineVideoRuntime } from './runtime.js';
+import {recordedRender} from './render/render-project.js';
+import { defineVideoRuntime, packageRoot } from './runtime.js';
 const args=process.argv.slice(2);
 if(args.length===1&&args[0]==='--help'){
  console.log('npm run demo -- --config config.json\nRun a prepared HyperFrames, Remotion or MoviePy project in an explicit Docker runtime.\nEditor images, project files and commands are supplied by you; no model or account credential is sent to the worker.');
@@ -21,12 +21,9 @@ if(args.length===1&&args[0]==='--help'){
   process.once('SIGINT',cancel);process.once('SIGTERM',cancel);
   let result;
   try {
-    const runtime = defineVideoRuntime(settings, process.env.II_TELEMETRY_FILE);
-    result = await withRunTelemetry(runtime.telemetry, { runtime: runtime.name, signal: controller.signal }, async telemetry => {
-      const record = await renderProject(settings, undefined, controller.signal);
-      if (record.status !== 'passed') telemetry.setStatus(controller.signal.aborted ? 'cancelled' : 'failed');
-      return record;
-    });
+    // Each render gets a journal in the run history the console reads; npm run demo passes its own history in.
+    const runtime = defineVideoRuntime(settings, { file: process.env.II_TELEMETRY_FILE, history: localRunHistory(packageRoot()) });
+    result = await recordedRender(settings, runtime.telemetry, { signal: controller.signal });
   }
   finally{process.off('SIGINT',cancel);process.off('SIGTERM',cancel);}
   // Relative to the config's folder, so shared logs don't reveal your home path.

@@ -31,7 +31,7 @@ test('Azure collector follows VM identity to scoped RBAC and refuses unresolved 
   const role = `${subscription}/providers/Microsoft.Authorization/roleDefinitions/00000000-0000-0000-0000-000000000003`;
   const { session, input } = authorityTestSession('azure', ['Microsoft.Compute/virtualMachines/runCommand/action'], { resourceId: [id] });
   const evidence = managedIdentityEvidence({ subscription, id, principal, role });
-  const inspect = () => preflightTools(session, { signal: input.signal, inspectors: [azurePermissionPreflight(evidence.collect)] });
+  const inspect = () => preflightTools(session, { record: false, signal: input.signal, inspectors: [azurePermissionPreflight(evidence.collect)] });
   assertManagedExecutionFinding(session, await inspect());
   evidence.addDenyAssignment();
   const denied = await inspect();

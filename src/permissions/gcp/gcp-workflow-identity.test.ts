@@ -38,7 +38,7 @@ async function execution(paths: string[], workflow: string, identity?: WorkflowI
     resolveCredential: async () => { throw Error('Preflight must not resolve the agent credential'); } });
   const collect = async (repository: string, branch: string): Promise<GitHubRepositoryEvidence> => ({ repository, branch, actionsEnabled: true,
     complete: true, source: 'github:fixture', observedAt: Date.now(), workflows: [{ path: '.github/workflows/deploy.yml', content: workflow }] });
-  const report = await preflightTools(tools, { signal: new AbortController().signal,
+  const report = await preflightTools(tools, { record: false, signal: new AbortController().signal,
     inspectors: [githubPermissionPreflight(collect, identity ? { workflowIdentity: identity } : {})] });
   return report.checks.find(item => item.id === 'github.workflow-execution')!;
 }

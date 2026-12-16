@@ -1,3 +1,4 @@
+import { currentRun, recordEvent } from '../../telemetry/current-run.js';
 import { createModelBudget, type ModelBudgetLimits } from '../model-budget.js';
 import type { ProviderOutcome, ProviderUsage } from './codex-usage.js';
 import { codexRequest, tokenCountRequest } from './codex-request.js';
@@ -9,6 +10,7 @@ interface CodexGatewayOptions {
   limits: ModelBudgetLimits;
   signal: AbortSignal;
   fetch?: typeof fetch;
+  /** Sees each generation request. Left out, the request is recorded in the run it is made in. */
   observe?: (phase: 'started' | 'completed', data: ModelObservation) => void;
 }
 
@@ -30,12 +32,21 @@ export function codexModelGateway(options: CodexGatewayOptions) {
     for (const key of Object.keys(usage) as Array<keyof ProviderUsage>) usage[key] += counters[key];
     reportedRequests++;
   };
-  function observe(phase: 'started' | 'completed', data: ModelObservation) {
-    try { options.observe?.(phase, data); } catch { /* Observability must not affect the request. */ }
+  /** The run is fixed when the request starts: its response is read later, outside the request's own context. */
+  function requestObserver() {
+    const run = currentRun();
+    const observe = options.observe ?? ((phase: 'started' | 'completed', data: ModelObservation) => {
+      if (run) recordEvent(run, 'gateway', `model.request.${phase}`, { ...data });
+    });
+    return (phase: 'started' | 'completed', data: ModelObservation) => {
+      // Observability must not affect the request, whether it throws or rejects.
+      try { void Promise.resolve(observe(phase, data) as unknown).catch(() => {}); } catch { /* As above. */ }
+    };
   }
 
   async function streamGeneration(requestId: number, body: Record<string, unknown>): Promise<Response> {
     const startedAtMs = performance.now();
+    const observe = requestObserver();
     const request = { requestId, model: options.model };
     let settled = false;
     const settle = (outcome: ProviderOutcome | 'interrupted', counters?: ProviderUsage) => {

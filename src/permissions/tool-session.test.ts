@@ -48,7 +48,7 @@ async function admittedComputeSession() {
   const grant = createGrant({ subject: 'agent:reader', tool: list, resources: { project: ['project-a'], zone: ['zone-a'] } });
   const session = createToolSession({ subject: 'agent:reader', tools: [list, remove], grants: [grant], context: context(),
     resolveCredential: async () => { resolutions++; return { values: { accessToken: 'synthetic-private-admin-key' }, expiresAt: Date.now() + 60000 }; } });
-  const report = await preflightTools(session, { inspectors: [gcpPermissionPreflight()], signal: new AbortController().signal });
+  const report = await preflightTools(session, { record: false, inspectors: [gcpPermissionPreflight()], signal: new AbortController().signal });
   admitToolSession(session, report, ['gcp.coverage', 'gcp.identity-access', 'gcp.execution-identity', 'gcp.startup-code', 'gcp.policy-expansion']);
   return { session, requests, resolutionCount: () => resolutions };
 }
@@ -110,7 +110,7 @@ test('closing the gateway cancels outstanding tool execution even when session c
   const session = createToolSession({ subject: 'agent:reader', tools: [tool],
     grants: [createGrant({ subject: 'agent:reader', tool, resources: { project: ['project-a'], zone: ['zone-a'] } })], context: context(),
     resolveCredential: async () => ({ values: { accessToken: 'synthetic-private-key' }, expiresAt: Date.now() + 60000 }) });
-  const report = await preflightTools(session, { inspectors: [gcpPermissionPreflight()], signal: new AbortController().signal });
+  const report = await preflightTools(session, { record: false, inspectors: [gcpPermissionPreflight()], signal: new AbortController().signal });
   admitToolSession(session, report);
   const gateway = await openWorkerGateway({ address: '127.0.0.1', grants: [], tools: session,
     signal: new AbortController().signal, model: { respond: async () => Response.json({}) } });
