@@ -24,7 +24,7 @@
   },
   "devDependencies": {
     "@types/node": "22.20.4",
-    "json-schema-to-typescript": "16.0.0",
+    "json-schema-to-typescript": "17.0.2",
     "tsx": "4.23.15",
     "typescript": "5.9.3"
   },
